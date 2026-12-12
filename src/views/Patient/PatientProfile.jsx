@@ -1,358 +1,359 @@
-// Implements FR-03 (Patient Profile — Maintain Care-Receiver Information)
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useApp } from '../../hooks/useApp.js';
-import {
-  User,
-  Heart,
-  AlertTriangle,
-  Phone,
-  Edit2,
-  Stethoscope,
-  Activity,
-  FileBadge,
-  ShieldAlert
-} from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card.jsx';
+import api from '../../services/apiClient.js';
+import { Edit3, HeartPulse, Pill, History, Calendar, FileBarChart2, Stethoscope } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Badge from '../../components/ui/Badge.jsx';
-import Modal from '../../components/ui/Modal.jsx';
 import Input from '../../components/ui/Input.jsx';
-import Select from '../../components/ui/Select.jsx';
+import Modal from '../../components/ui/Modal.jsx';
+import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
+import EmptyState from '../../components/common/EmptyState.jsx';
+
+const TABS = [
+  { key: 'overview', label: 'Overview', icon: HeartPulse },
+  { key: 'medical', label: 'Medical Information', icon: HeartPulse },
+  { key: 'medications', label: 'Medications', icon: Pill },
+  { key: 'history', label: 'Care History', icon: History },
+  { key: 'appointments', label: 'Appointments', icon: Calendar },
+  { key: 'reports', label: 'Reports', icon: FileBarChart2 },
+  { key: 'careTeam', label: 'Care Team', icon: Stethoscope },
+];
 
 export const PatientProfile = () => {
-  const { patient, updatePatientProfile, canPerform } = useApp();
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const { id } = useParams();
+  const { currentUser, addToast } = useApp();
+  const [patient, setPatient] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('overview');
 
-  const profile = patient?.profile || {};
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editForm, setEditForm] = useState({});
+  const [saving, setSaving] = useState(false);
 
-  const [formData, setFormData] = useState({
-    name: profile.name || '',
-    age: profile.age || '',
-    gender: profile.gender || 'Male',
-    blood_group: profile.blood_group || 'B+',
-    conditionsString: profile.conditions ? profile.conditions.join(', ') : '',
-    allergiesString: profile.allergies ? profile.allergies.join(', ') : '',
-    doctorName: profile.primary_doctor?.name || '',
-    doctorClinic: profile.primary_doctor?.clinic || '',
-    doctorPhone: profile.primary_doctor?.phone || '',
-    emergencyName: profile.emergency_contact?.name || '',
-    emergencyRelation: profile.emergency_contact?.relation || '',
-    emergencyPhone: profile.emergency_contact?.phone || '',
-    notes: profile.notes || ''
-  });
+  const loadPatient = useCallback(async () => {
+    try {
+      const res = await api.get(`/patients/${id}`);
+      const p = res.data.patient;
+      setPatient(p);
+      setEditForm({
+        fullName: p.fullName || '',
+        contactNumber: p.contactNumber || '',
+        bloodGroup: p.bloodGroup || '',
+        medicalConditions: (p.medicalConditions || []).join(', '),
+        allergies: (p.allergies || []).join(', '),
+        primaryDoctorName: p.primaryDoctorName || '',
+        primaryDoctorClinic: p.primaryDoctorClinic || '',
+        notes: p.notes || '',
+      });
+    } catch (err) {
+      addToast(err.message || 'Unable to load patient profile', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [id, addToast]);
 
-  const handleOpenEdit = () => {
-    setFormData({
-      name: profile.name || '',
-      age: profile.age || '',
-      gender: profile.gender || 'Male',
-      blood_group: profile.blood_group || 'B+',
-      conditionsString: profile.conditions ? profile.conditions.join(', ') : '',
-      allergiesString: profile.allergies ? profile.allergies.join(', ') : '',
-      doctorName: profile.primary_doctor?.name || '',
-      doctorClinic: profile.primary_doctor?.clinic || '',
-      doctorPhone: profile.primary_doctor?.phone || '',
-      emergencyName: profile.emergency_contact?.name || '',
-      emergencyRelation: profile.emergency_contact?.relation || '',
-      emergencyPhone: profile.emergency_contact?.phone || '',
-      notes: profile.notes || ''
-    });
-    setIsEditModalOpen(true);
-  };
+  useEffect(() => {
+    loadPatient();
+  }, [loadPatient]);
 
-  const handleEditSubmit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
-    const conditions = formData.conditionsString
-      .split(',')
-      .map((c) => c.trim())
-      .filter(Boolean);
-    const allergies = formData.allergiesString
-      .split(',')
-      .map((a) => a.trim())
-      .filter(Boolean);
-
-    updatePatientProfile({
-      name: formData.name,
-      age: Number(formData.age),
-      gender: formData.gender,
-      blood_group: formData.blood_group,
-      conditions,
-      allergies,
-      primary_doctor: {
-        name: formData.doctorName,
-        clinic: formData.doctorClinic,
-        phone: formData.doctorPhone
-      },
-      emergency_contact: {
-        name: formData.emergencyName,
-        relation: formData.emergencyRelation,
-        phone: formData.emergencyPhone
-      },
-      notes: formData.notes
-    });
-
-    setIsEditModalOpen(false);
+    setSaving(true);
+    try {
+      await api.patch(`/patients/${id}`, {
+        ...editForm,
+        medicalConditions: editForm.medicalConditions
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        allergies: editForm.allergies
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      addToast('Patient profile updated.', 'success');
+      setShowEditModal(false);
+      await loadPatient();
+    } catch (err) {
+      addToast(err.message || 'Could not update patient profile', 'error');
+    } finally {
+      setSaving(false);
+    }
   };
+
+  if (loading) return <LoadingSpinner label="Loading patient profile..." />;
+  if (!patient) return <EmptyState title="Patient unavailable" description="You may not have permission to view this patient." />;
+
+  const totalDoses = patient.medicationRecords?.length || 0;
+  const givenDoses =
+    patient.medicationRecords?.filter((r) => r.administrationStatus === 'GIVEN').length || 0;
+  const adherenceRate = totalDoses > 0 ? Math.round((givenDoses / totalDoses) * 100) : 100;
 
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900">Patient Medical Sheet</h1>
-            <Badge variant="info" size="sm">Electronic Health Record</Badge>
-          </div>
-          <p className="text-xs text-slate-500 mt-1">
-            Primary care-receiver medical profile and emergency directives for{' '}
-            <strong className="text-slate-800">{profile.name}</strong>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{patient.fullName}</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            {patient.gender} · DOB: {patient.dateOfBirth || 'N/A'} · Blood Group:{' '}
+            <strong>{patient.bloodGroup}</strong>
           </p>
         </div>
-
-        {canPerform('editPatientProfile') && (
-          <Button variant="primary" size="md" icon={Edit2} onClick={handleOpenEdit}>
-            Edit Medical Sheet
+        {currentUser?.role === 'FAMILY_MEMBER' && (
+          <Button icon={Edit3} variant="secondary" onClick={() => setShowEditModal(true)}>
+            Edit Patient Profile
           </Button>
         )}
       </div>
 
-      {/* Main Medical Summary ID Card */}
-      <Card className="border-t-4 border-t-blue-700">
-        <CardContent className="p-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-slate-200">
-            <div className="flex items-center gap-4">
-              <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-800 border-2 border-blue-200 flex items-center justify-center font-bold text-2xl flex-shrink-0">
-                {profile.name?.charAt(0) || 'P'}
+      {/* 7-Section Tabs */}
+      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+        {TABS.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold transition-colors ${
+                active
+                  ? 'bg-blue-700 text-white'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'overview' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader><CardTitle>Demographics & Emergency Contact</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              <div><strong>Contact Number:</strong> {patient.contactNumber || 'Not provided'}</div>
+              <div><strong>Emergency Contact:</strong> {patient.emergencyContactName || 'N/A'} ({patient.emergencyContactRelation || '-'})</div>
+              <div><strong>Emergency Phone:</strong> {patient.emergencyContactPhone || 'N/A'}</div>
+              <div><strong>Care Notes:</strong> {patient.notes || 'None'}</div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle>Quick Care Summary</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              <div><strong>Active Medications:</strong> {patient.medications?.filter((m) => m.isActive).length || 0}</div>
+              <div><strong>Recorded Doses:</strong> {totalDoses} ({adherenceRate}% Given)</div>
+              <div><strong>Appointments:</strong> {patient.appointments?.length || 0}</div>
+              <div><strong>Care Tasks:</strong> {patient.careTasks?.length || 0}</div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {activeTab === 'medical' && (
+        <Card>
+          <CardHeader><CardTitle>Medical Conditions, Allergies & Physician</CardTitle></CardHeader>
+          <CardContent className="space-y-4 text-xs">
+            <div>
+              <div className="font-semibold text-slate-700 mb-1.5">Medical Conditions</div>
+              <div className="flex flex-wrap gap-2">
+                {patient.medicalConditions?.length ? (
+                  patient.medicalConditions.map((c) => <Badge key={c} variant="info">{c}</Badge>)
+                ) : (
+                  <span className="text-slate-500">None recorded</span>
+                )}
               </div>
-              <div>
-                <h2 className="text-xl font-bold text-slate-900">{profile.name}</h2>
-                <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap gap-x-3">
-                  <span>Age: <strong>{profile.age} Years</strong></span>
-                  <span>Gender: <strong>{profile.gender}</strong></span>
-                  <span>Blood Group: <strong className="text-rose-700">{profile.blood_group}</strong></span>
-                  <span>Patient ID: <code className="font-mono text-[11px] bg-slate-100 px-1 py-0.5 rounded">{patient?.id}</code></span>
+            </div>
+            <div>
+              <div className="font-semibold text-slate-700 mb-1.5">Known Allergies</div>
+              <div className="flex flex-wrap gap-2">
+                {patient.allergies?.length ? (
+                  patient.allergies.map((a) => <Badge key={a} variant="danger">{a}</Badge>)
+                ) : (
+                  <span className="text-slate-500">None recorded</span>
+                )}
+              </div>
+            </div>
+            <div className="pt-3 border-t border-slate-100 space-y-1">
+              <div><strong>Primary Doctor:</strong> {patient.primaryDoctorName || 'Not specified'}</div>
+              <div><strong>Clinic / Hospital:</strong> {patient.primaryDoctorClinic || 'Not specified'}</div>
+              <div><strong>Doctor Phone:</strong> {patient.primaryDoctorPhone || 'Not specified'}</div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'medications' && (
+        <Card>
+          <CardHeader><CardTitle>Prescribed Medications ({patient.medications?.length || 0})</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            {patient.medications?.length ? (
+              patient.medications.map((m) => (
+                <div key={m.id} className="p-3 rounded border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-semibold text-slate-900">{m.name} — {m.dosage} ({m.form})</div>
+                    <div className="text-slate-500">
+                      {m.frequency} · Times: {(m.scheduledTimes || []).join(', ')} · {m.timingInstruction}
+                    </div>
+                  </div>
+                  <Badge variant={m.isActive ? 'success' : 'neutral'}>
+                    {m.isActive ? 'Active' : 'Discontinued'}
+                  </Badge>
                 </div>
-              </div>
-            </div>
+              ))
+            ) : (
+              <EmptyState title="No medications prescribed" description="Prescriptions added by family will appear here." />
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-xs">
-                <span className="text-rose-700 font-bold uppercase tracking-wider block text-[10px]">
-                  Emergency SOS Contact
-                </span>
-                <span className="font-semibold text-slate-900 block mt-0.5">
-                  {profile.emergency_contact?.name}
-                </span>
-                <span className="font-bold text-rose-700 block mt-0.5 text-sm">
-                  {profile.emergency_contact?.phone}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Clinical Details Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-6">
-            {/* Diagnosed Conditions */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
-                <Activity className="w-4 h-4 text-blue-700" />
-                <span>Diagnosed Clinical Conditions</span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {profile.conditions?.map((cond, i) => (
-                  <span
-                    key={i}
-                    className="text-xs font-medium px-2.5 py-1 bg-blue-50 text-blue-900 rounded border border-blue-200"
-                  >
-                    {cond}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Drug Allergies & Warnings */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-700">
-                <ShieldAlert className="w-4 h-4 text-rose-600" />
-                <span>Known Allergies & Contraindications</span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {profile.allergies?.map((allg, i) => (
-                  <span
-                    key={i}
-                    className="text-xs font-semibold px-2.5 py-1 bg-rose-50 text-rose-800 rounded border border-rose-200 flex items-center gap-1"
-                  >
-                    ⚠️ {allg}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Primary Physician */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
-                <Stethoscope className="w-4 h-4 text-emerald-700" />
-                <span>Attending Primary Physician</span>
-              </div>
-              <div className="bg-slate-50 p-3 rounded-md border border-slate-200 text-xs space-y-0.5">
-                <div className="font-bold text-slate-900 text-sm">
-                  {profile.primary_doctor?.name}
+      {activeTab === 'history' && (
+        <Card>
+          <CardHeader><CardTitle>Medication & Care History</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            {patient.medicationRecords?.length ? (
+              patient.medicationRecords.map((rec) => (
+                <div key={rec.id} className="p-3 rounded border border-slate-200 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900">
+                      {rec.medication?.name} ({rec.medication?.dosage})
+                    </span>
+                    <Badge variant={rec.administrationStatus === 'GIVEN' ? 'success' : 'danger'}>
+                      {rec.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'}
+                    </Badge>
+                  </div>
+                  <div className="text-slate-500">
+                    Recorded by {rec.nurse?.name} on {new Date(rec.recordedAt).toLocaleString()} · Proof: {rec.proofStatus}
+                  </div>
+                  {rec.reasonIfNotGiven && (
+                    <div className="text-rose-700">Reason: {rec.reasonIfNotGiven}</div>
+                  )}
                 </div>
-                <div className="text-slate-600">{profile.primary_doctor?.clinic}</div>
-                <div className="text-blue-700 font-medium">📞 {profile.primary_doctor?.phone}</div>
-              </div>
-            </div>
+              ))
+            ) : (
+              <EmptyState title="No care history yet" description="Medication administrations and care updates will appear here." />
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-            {/* Care Directives & Notes */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
-                <FileBadge className="w-4 h-4 text-amber-700" />
-                <span>Care Directives & Daily Assistance Notes</span>
-              </div>
-              <div className="bg-slate-50 p-3 rounded-md border border-slate-200 text-xs text-slate-700 leading-relaxed">
-                {profile.notes || 'No special instructions recorded.'}
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {activeTab === 'appointments' && (
+        <Card>
+          <CardHeader><CardTitle>Appointments ({patient.appointments?.length || 0})</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            {patient.appointments?.length ? (
+              patient.appointments.map((appt) => (
+                <div key={appt.id} className="p-3 rounded border border-slate-200 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-semibold text-slate-900">{appt.doctorName} ({appt.appointmentType})</div>
+                    <div className="text-slate-500">
+                      {appt.appointmentDate} at {appt.appointmentTime} · {appt.clinicOrLocation}
+                    </div>
+                  </div>
+                  <Badge variant={appt.status === 'COMPLETED' ? 'success' : 'info'}>{appt.status}</Badge>
+                </div>
+              ))
+            ) : (
+              <EmptyState title="No appointments scheduled" />
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-      {/* Edit Patient Profile Modal */}
-      <Modal
-        isOpen={isEditModalOpen}
-        onClose={() => setIsEditModalOpen(false)}
-        title="Edit Patient Profile"
-        subtitle="Update medical conditions, allergies, and contact details"
-        maxWidth="max-w-2xl"
-      >
-        <form onSubmit={handleEditSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
-              <Input
-                label="Full Patient Name"
-                required
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              />
+      {activeTab === 'reports' && (
+        <Card>
+          <CardHeader><CardTitle>Patient Care & Adherence Report</CardTitle></CardHeader>
+          <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div className="p-4 rounded bg-slate-50 border border-slate-200">
+              <div className="text-slate-500 uppercase font-semibold">Medication Adherence</div>
+              <div className="text-2xl font-bold text-slate-900 mt-1">{adherenceRate}%</div>
+              <div className="text-slate-500 mt-1">{givenDoses} of {totalDoses} recorded doses given</div>
             </div>
+            <div className="p-4 rounded bg-slate-50 border border-slate-200">
+              <div className="text-slate-500 uppercase font-semibold">Care Tasks Completed</div>
+              <div className="text-2xl font-bold text-slate-900 mt-1">
+                {patient.careTasks?.filter((t) => t.status === 'COMPLETED').length || 0}
+              </div>
+              <div className="text-slate-500 mt-1">Out of {patient.careTasks?.length || 0} total tasks</div>
+            </div>
+            <div className="p-4 rounded bg-slate-50 border border-slate-200">
+              <div className="text-slate-500 uppercase font-semibold">Upcoming Visits</div>
+              <div className="text-2xl font-bold text-slate-900 mt-1">
+                {patient.appointments?.filter((a) => a.status === 'SCHEDULED').length || 0}
+              </div>
+              <div className="text-slate-500 mt-1">Scheduled medical appointments</div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'careTeam' && (
+        <Card>
+          <CardHeader><CardTitle>Assigned Care Team</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            {patient.careTeam?.length ? (
+              patient.careTeam.map((member) => (
+                <div key={member.assignmentId} className="p-3 rounded border border-slate-200 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-semibold text-slate-900">{member.nurse.name}</div>
+                    <div className="text-slate-500">
+                      {member.nurse.qualification} · {member.shiftLabel} · {member.nurse.phone}
+                    </div>
+                  </div>
+                  <Badge variant={member.status === 'ACTIVE' ? 'success' : 'neutral'}>{member.status}</Badge>
+                </div>
+              ))
+            ) : (
+              <EmptyState title="No nurses assigned yet" />
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Edit Modal */}
+      <Modal isOpen={showEditModal} onClose={() => setShowEditModal(false)} title="Edit Patient Profile">
+        <form onSubmit={handleSaveEdit} className="space-y-4">
+          <Input
+            label="Full Name"
+            required
+            value={editForm.fullName || ''}
+            onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+          />
+          <div className="grid grid-cols-2 gap-3">
             <Input
-              label="Age (Years)"
-              type="number"
-              required
-              value={formData.age}
-              onChange={(e) => setFormData({ ...formData, age: e.target.value })}
+              label="Contact Number"
+              value={editForm.contactNumber || ''}
+              onChange={(e) => setEditForm({ ...editForm, contactNumber: e.target.value })}
             />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Select
-              label="Gender"
-              value={formData.gender}
-              onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
-              options={[
-                { value: 'Male', label: 'Male' },
-                { value: 'Female', label: 'Female' },
-                { value: 'Other', label: 'Other' }
-              ]}
-            />
-
-            <Select
+            <Input
               label="Blood Group"
-              value={formData.blood_group}
-              onChange={(e) => setFormData({ ...formData, blood_group: e.target.value })}
-              options={[
-                { value: 'A+', label: 'A+' },
-                { value: 'A-', label: 'A-' },
-                { value: 'B+', label: 'B+' },
-                { value: 'B-', label: 'B-' },
-                { value: 'AB+', label: 'AB+' },
-                { value: 'AB-', label: 'AB-' },
-                { value: 'O+', label: 'O+' },
-                { value: 'O-', label: 'O-' }
-              ]}
+              value={editForm.bloodGroup || ''}
+              onChange={(e) => setEditForm({ ...editForm, bloodGroup: e.target.value })}
             />
           </div>
-
           <Input
-            label="Diagnosed Conditions (Comma Separated)"
-            value={formData.conditionsString}
-            onChange={(e) => setFormData({ ...formData, conditionsString: e.target.value })}
-            placeholder="e.g. Type 2 Diabetes, Hypertension, Osteoarthritis"
+            label="Medical Conditions (comma-separated)"
+            value={editForm.medicalConditions || ''}
+            onChange={(e) => setEditForm({ ...editForm, medicalConditions: e.target.value })}
           />
-
           <Input
-            label="Known Drug / Food Allergies (Comma Separated)"
-            value={formData.allergiesString}
-            onChange={(e) => setFormData({ ...formData, allergiesString: e.target.value })}
-            placeholder="e.g. Penicillin, Sulfa drugs, Peanuts"
+            label="Allergies (comma-separated)"
+            value={editForm.allergies || ''}
+            onChange={(e) => setEditForm({ ...editForm, allergies: e.target.value })}
           />
-
-          <div className="pt-2 border-t border-slate-200">
-            <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block mb-2">
-              Primary Doctor Contact
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input
-                label="Doctor Name"
-                value={formData.doctorName}
-                onChange={(e) => setFormData({ ...formData, doctorName: e.target.value })}
-                placeholder="Dr. Name"
-              />
-              <Input
-                label="Hospital / Clinic"
-                value={formData.doctorClinic}
-                onChange={(e) => setFormData({ ...formData, doctorClinic: e.target.value })}
-                placeholder="Clinic Name"
-              />
-              <Input
-                label="Clinic Phone"
-                value={formData.doctorPhone}
-                onChange={(e) => setFormData({ ...formData, doctorPhone: e.target.value })}
-                placeholder="Phone No"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-slate-200">
-            <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block mb-2">
-              Emergency Contact
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input
-                label="Contact Person"
-                value={formData.emergencyName}
-                onChange={(e) => setFormData({ ...formData, emergencyName: e.target.value })}
-                placeholder="e.g. Priya Sharma"
-              />
-              <Input
-                label="Relationship"
-                value={formData.emergencyRelation}
-                onChange={(e) => setFormData({ ...formData, emergencyRelation: e.target.value })}
-                placeholder="e.g. Daughter"
-              />
-              <Input
-                label="Emergency Phone"
-                value={formData.emergencyPhone}
-                onChange={(e) => setFormData({ ...formData, emergencyPhone: e.target.value })}
-                placeholder="+91 98765 00000"
-              />
-            </div>
-          </div>
-
           <Input
-            label="Care Notes & Special Instructions"
-            value={formData.notes}
-            onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-            placeholder="Special instructions for caregivers..."
+            label="Care Notes"
+            value={editForm.notes || ''}
+            onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
           />
-
-          <div className="mt-6 flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-            <Button variant="secondary" onClick={() => setIsEditModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary">
-              Save Medical Profile
-            </Button>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setShowEditModal(false)}>Cancel</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</Button>
           </div>
         </form>
       </Modal>

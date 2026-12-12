@@ -5,3 +5,9 @@ dist/
 !.env.example
 .DS_Store
 .vscode/
+prisma/*.db
+prisma/*.db-journal
+server/uploads/*
+!server/uploads/.gitkeep
+playwright-report/
+test-results/

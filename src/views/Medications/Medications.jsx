@@ -1,365 +1,738 @@
-// Implements FR-04 (Medication — Store Medication, Schedule, Frequency, Status)
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../hooks/useApp.js';
-import { Pill, Plus, Search, Edit2, Trash2, Clock, Calendar, CheckCircle2, PauseCircle } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card.jsx';
+import api from '../../services/apiClient.js';
+import { Pill, Plus, CheckCircle2, XCircle, AlertTriangle, ClipboardCheck, Edit3 } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Badge from '../../components/ui/Badge.jsx';
-import Modal from '../../components/ui/Modal.jsx';
 import Input from '../../components/ui/Input.jsx';
 import Select from '../../components/ui/Select.jsx';
-import ConfirmDialog from '../../components/common/ConfirmDialog.jsx';
+import Modal from '../../components/ui/Modal.jsx';
+import CameraCapture from '../../components/common/CameraCapture.jsx';
+import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
-import { formatDate } from '../../utils/dateUtils.js';
 
 export const Medications = () => {
-  const {
-    medications,
-    addMedication,
-    updateMedication,
-    deleteMedication,
-    canPerform,
-    patient
-  } = useApp();
+  const { currentUser, activeFamilyId, addToast } = useApp();
+  const role = currentUser?.role;
+  const isNurse = role === 'NURSE';
+  const isFamily = role === 'FAMILY_MEMBER';
+  const isPatient = role === 'PATIENT';
 
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [families, setFamilies] = useState([]);
+  const [patients, setPatients] = useState([]);
+  const [medications, setMedications] = useState([]);
+  const [schedules, setSchedules] = useState([]);
+  const [loading, setLoading] = useState(true);
 
-  // Modal states
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [selectedFamilyFilter, setSelectedFamilyFilter] = useState(activeFamilyId || '');
+  const [selectedPatientFilter, setSelectedPatientFilter] = useState('');
+
+  // Family Add/Edit Medication Modal
+  const [showAddMedModal, setShowAddMedModal] = useState(false);
   const [editingMed, setEditingMed] = useState(null);
-  const [deleteConfirmId, setDeleteConfirmId] = useState(null);
-
-  // Form state
-  const [formData, setFormData] = useState({
+  const [medForm, setMedForm] = useState({
+    patientId: '',
     name: '',
     dosage: '',
-    frequency: 'Once Daily',
-    timing: 'After Food',
-    time_of_day: '08:30',
-    instructions: '',
-    status: 'active',
-    prescribed_by: '',
-    start_date: new Date().toISOString().split('T')[0],
-    end_date: ''
+    form: 'Tablet',
+    frequency: '',
+    scheduledTimesText: '',
+    timingInstruction: '',
+    prescribedBy: '',
+    notes: '',
   });
+  const [savingMed, setSavingMed] = useState(false);
 
-  const handleOpenAdd = () => {
-    setEditingMed(null);
-    setFormData({
-      name: '',
-      dosage: '',
-      frequency: 'Once Daily',
-      timing: 'After Food',
-      time_of_day: '08:30',
-      instructions: '',
-      status: 'active',
-      prescribed_by: patient?.profile?.primary_doctor?.name || '',
-      start_date: new Date().toISOString().split('T')[0],
-      end_date: ''
-    });
-    setIsModalOpen(true);
-  };
+  // Nurse Medication Recording Modal
+  const [showRecordModal, setShowRecordModal] = useState(false);
+  const [recFamilyId, setRecFamilyId] = useState('');
+  const [recPatientId, setRecPatientId] = useState('');
+  const [recScheduleId, setRecScheduleId] = useState('');
+  const [recMedicationId, setRecMedicationId] = useState('');
+  const [recStatus, setRecStatus] = useState('GIVEN');
+  const [recReason, setRecReason] = useState('');
+  const [recNotes, setRecNotes] = useState('');
+  const [recPhoto, setRecPhoto] = useState(null);
+  const [submittingRecord, setSubmittingRecord] = useState(false);
 
-  const handleOpenEdit = (med) => {
-    setEditingMed(med);
-    setFormData({
-      name: med.name,
-      dosage: med.dosage,
-      frequency: med.frequency,
-      timing: med.timing,
-      time_of_day: med.time_of_day || '08:30',
-      instructions: med.instructions || '',
-      status: med.status,
-      prescribed_by: med.prescribed_by || '',
-      start_date: med.start_date || '',
-      end_date: med.end_date || ''
-    });
-    setIsModalOpen(true);
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (editingMed) {
-      updateMedication(editingMed.id, formData);
-    } else {
-      addMedication(formData);
+  const loadData = useCallback(async () => {
+    try {
+      const [famRes, patRes, medRes] = await Promise.all([
+        api.get('/families'),
+        api.get('/patients'),
+        api.get('/medications'),
+      ]);
+      const fams = famRes.data?.families || [];
+      const pats = patRes.data?.patients || [];
+      setFamilies(fams);
+      setPatients(pats);
+      setMedications(medRes.data?.medications || []);
+      setSchedules(medRes.data?.schedules || []);
+      if (pats[0] && !medForm.patientId) {
+        setMedForm((prev) => ({ ...prev, patientId: pats[0].id }));
+      }
+    } catch (err) {
+      addToast(err.message || 'Failed to load medications', 'error');
+    } finally {
+      setLoading(false);
     }
-    setIsModalOpen(false);
+  }, [addToast, medForm.patientId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const filteredMedications = useMemo(() => {
+    return medications.filter((m) => {
+      if (selectedFamilyFilter && m.familyId !== selectedFamilyFilter) return false;
+      if (selectedPatientFilter && m.patientId !== selectedPatientFilter) return false;
+      return true;
+    });
+  }, [medications, selectedFamilyFilter, selectedPatientFilter]);
+
+  const filteredSchedules = useMemo(() => {
+    return schedules.filter((s) => {
+      if (selectedFamilyFilter && s.familyId !== selectedFamilyFilter) return false;
+      if (selectedPatientFilter && s.patientId !== selectedPatientFilter) return false;
+      return true;
+    });
+  }, [schedules, selectedFamilyFilter, selectedPatientFilter]);
+
+  // Recording modal filtered selections
+  const recordPatients = useMemo(() => {
+    if (!recFamilyId) return patients;
+    return patients.filter((p) => p.families?.some((f) => f.familyId === recFamilyId));
+  }, [patients, recFamilyId]);
+
+  const recordSchedulesForPatient = useMemo(() => {
+    return schedules.filter(
+      (s) => s.patientId === recPatientId && s.status === 'PENDING'
+    );
+  }, [schedules, recPatientId]);
+
+  const recordMedicationsForPatient = useMemo(() => {
+    return medications.filter((m) => m.patientId === recPatientId && m.isActive);
+  }, [medications, recPatientId]);
+
+  const selectedScheduleObj = schedules.find((s) => s.id === recScheduleId);
+  const selectedMedObj =
+    selectedScheduleObj?.medication || medications.find((m) => m.id === recMedicationId);
+
+  const openRecordModalForSchedule = (sched = null) => {
+    if (sched) {
+      setRecFamilyId(sched.familyId);
+      setRecPatientId(sched.patientId);
+      setRecScheduleId(sched.id);
+      setRecMedicationId(sched.medicationId);
+    } else {
+      const defaultFam = selectedFamilyFilter || families[0]?.id || '';
+      const defaultPat =
+        selectedPatientFilter ||
+        patients.find((p) => !defaultFam || p.families?.some((f) => f.familyId === defaultFam))?.id ||
+        '';
+      setRecFamilyId(defaultFam);
+      setRecPatientId(defaultPat);
+      setRecScheduleId('');
+      const firstMed = medications.find((m) => m.patientId === defaultPat && m.isActive);
+      setRecMedicationId(firstMed?.id || '');
+    }
+    setRecStatus('GIVEN');
+    setRecReason('');
+    setRecNotes('');
+    setRecPhoto(null);
+    setShowRecordModal(true);
   };
 
-  const filteredMeds = medications.filter((m) => {
-    const matchesSearch =
-      m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.dosage.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (m.instructions && m.instructions.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesStatus = statusFilter === 'all' || m.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  const handleSaveMedication = async (e) => {
+    e.preventDefault();
+    const times = medForm.scheduledTimesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (times.some((t) => !/^\d{2}:\d{2}$/.test(t))) {
+      addToast('Scheduled times must use 24-hour HH:mm format (e.g. 08:00, 20:00).', 'error');
+      return;
+    }
+
+    setSavingMed(true);
+    try {
+      if (editingMed) {
+        await api.patch(`/medications/${editingMed.id}`, {
+          name: medForm.name,
+          dosage: medForm.dosage,
+          form: medForm.form,
+          frequency: medForm.frequency,
+          scheduledTimes: times,
+          timingInstruction: medForm.timingInstruction,
+          prescribedBy: medForm.prescribedBy,
+          notes: medForm.notes,
+        });
+        addToast('Medication prescription updated.', 'success');
+      } else {
+        await api.post(`/patients/${medForm.patientId}/medications`, {
+          name: medForm.name,
+          dosage: medForm.dosage,
+          form: medForm.form,
+          frequency: medForm.frequency,
+          scheduledTimes: times,
+          timingInstruction: medForm.timingInstruction,
+          prescribedBy: medForm.prescribedBy,
+          notes: medForm.notes,
+        });
+        addToast('Prescribed medication & schedule created.', 'success');
+      }
+      setShowAddMedModal(false);
+      setEditingMed(null);
+      await loadData();
+    } catch (err) {
+      addToast(err.message || 'Failed to save medication', 'error');
+    } finally {
+      setSavingMed(false);
+    }
+  };
+
+  const handleToggleDiscontinue = async (med) => {
+    try {
+      await api.patch(`/medications/${med.id}`, { isActive: !med.isActive });
+      addToast(med.isActive ? `${med.name} discontinued.` : `${med.name} reactivated.`, 'info');
+      await loadData();
+    } catch (err) {
+      addToast(err.message || 'Could not update medication status', 'error');
+    }
+  };
+
+  const handleSubmitMedicationRecord = async (e) => {
+    e.preventDefault();
+    if (!recPatientId || !recMedicationId) {
+      addToast('Please select a patient and medication.', 'error');
+      return;
+    }
+    if (recStatus === 'NOT_GIVEN' && recReason.trim().length < 2) {
+      addToast('A reason is required when marking a dose as Not Given.', 'error');
+      return;
+    }
+
+    setSubmittingRecord(true);
+    try {
+      const formData = new FormData();
+      if (recScheduleId) formData.append('scheduleId', recScheduleId);
+      formData.append('medicationId', recMedicationId);
+      formData.append('patientId', recPatientId);
+      if (recFamilyId) formData.append('familyId', recFamilyId);
+      formData.append('administrationStatus', recStatus);
+      if (recStatus === 'NOT_GIVEN') {
+        formData.append('reasonIfNotGiven', recReason.trim());
+      }
+      if (recNotes.trim()) {
+        formData.append('notes', recNotes.trim());
+      }
+      if (recPhoto) {
+        formData.append('photo', recPhoto);
+      }
+
+      await api.post('/medication-records', formData);
+      addToast('Medication administration record saved to Proof History.', 'success');
+      setShowRecordModal(false);
+      setRecPhoto(null);
+      await loadData();
+    } catch (err) {
+      addToast(err.message || 'Failed to submit medication record', 'error');
+    } finally {
+      setSubmittingRecord(false);
+    }
+  };
+
+  if (loading) return <LoadingSpinner label="Loading medications and schedules..." />;
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Prescription Medications</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Maintain medications, dosages, administration schedule, and frequency for{' '}
-            <strong className="text-slate-800">{patient?.profile?.name}</strong>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Medications & Schedules</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            {isNurse
+              ? 'View assigned patient medicines, monitor due/overdue doses, and record administration.'
+              : isFamily
+              ? 'Manage prescribed medicines and schedules based on doctor prescriptions.'
+              : 'Read-only view of your prescribed medicines and daily schedule.'}
           </p>
         </div>
 
-        {canPerform('createMedication') && (
-          <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd}>
-            Add New Medication
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {isNurse && (
+            <Button icon={ClipboardCheck} onClick={() => openRecordModalForSchedule(null)}>
+              Record Medication Outcome
+            </Button>
+          )}
+          {isFamily && (
+            <Button
+              icon={Plus}
+              onClick={() => {
+                setEditingMed(null);
+                setMedForm({
+                  patientId: patients[0]?.id || '',
+                  name: '',
+                  dosage: '',
+                  form: 'Tablet',
+                  frequency: '',
+                  scheduledTimesText: '',
+                  timingInstruction: '',
+                  prescribedBy: '',
+                  notes: '',
+                });
+                setShowAddMedModal(true);
+              }}
+            >
+              Add Prescribed Medication
+            </Button>
+          )}
+        </div>
       </div>
 
-      {/* Filter and Search Bar */}
-      <Card>
-        <CardContent className="p-4">
-          <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
-            <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Search medication by name or dosage..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:ring-1 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <span className="text-xs text-slate-500 font-medium">Status:</span>
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="text-xs border border-slate-300 rounded-md py-1.5 px-2.5 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-600"
-              >
-                <option value="all">All Prescriptions</option>
-                <option value="active">Active Only</option>
-                <option value="paused">Paused</option>
-                <option value="completed">Completed / Discontinued</option>
-              </select>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Medication List */}
-      {filteredMeds.length === 0 ? (
-        <Card>
-          <CardContent className="p-8">
-            <EmptyState
-              icon={Pill}
-              title="No medications found"
-              description="No prescribed medications match your current filter criteria."
-              actionLabel={canPerform('createMedication') ? 'Add First Medication' : ''}
-              onAction={canPerform('createMedication') ? handleOpenAdd : null}
-              actionIcon={Plus}
-            />
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredMeds.map((med) => {
-            const isActive = med.status === 'active';
-            return (
-              <Card key={med.id} className="hover:border-slate-300 transition-colors">
-                <CardHeader className="py-3.5 px-4 bg-slate-50/60 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 bg-blue-100 text-blue-800 rounded">
-                      <Pill className="w-4 h-4" />
-                    </div>
-                    <span className="font-bold text-slate-900 text-sm">{med.name}</span>
-                  </div>
-                  <Badge variant={isActive ? 'success' : med.status === 'paused' ? 'warning' : 'neutral'} size="sm">
-                    {med.status.toUpperCase()}
-                  </Badge>
-                </CardHeader>
-
-                <CardContent className="p-4 space-y-3">
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="text-slate-400 font-medium block">Dosage:</span>
-                      <strong className="text-slate-800 font-semibold">{med.dosage}</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 font-medium block">Frequency:</span>
-                      <span className="text-slate-800 font-medium">{med.frequency}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 font-medium block">Timing:</span>
-                      <span className="text-slate-800">{med.timing} ({med.time_of_day || 'N/A'})</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 font-medium block">Prescribing Doctor:</span>
-                      <span className="text-slate-800">{med.prescribed_by || 'General Clinic'}</span>
-                    </div>
-                  </div>
-
-                  {med.instructions && (
-                    <div className="bg-slate-50 p-2.5 rounded border border-slate-200 text-xs text-slate-700">
-                      <strong>Instructions:</strong> {med.instructions}
-                    </div>
-                  )}
-
-                  <div className="text-[11px] text-slate-400 flex items-center justify-between pt-2 border-t border-slate-100">
-                    <span>Started: {formatDate(med.start_date)}</span>
-                    {med.end_date && <span>Ends: {formatDate(med.end_date)}</span>}
-                  </div>
-                </CardContent>
-
-                {(canPerform('editMedication') || canPerform('deleteMedication')) && (
-                  <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2 rounded-b-lg">
-                    {canPerform('editMedication') && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(med)}
-                        className="inline-flex items-center gap-1 text-xs text-blue-700 hover:text-blue-900 font-medium px-2 py-1 rounded hover:bg-blue-50"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" /> Edit
-                      </button>
-                    )}
-                    {canPerform('deleteMedication') && (
-                      <button
-                        type="button"
-                        onClick={() => setDeleteConfirmId(med.id)}
-                        className="inline-flex items-center gap-1 text-xs text-rose-600 hover:text-rose-800 font-medium px-2 py-1 rounded hover:bg-rose-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Delete
-                      </button>
-                    )}
-                  </div>
-                )}
-              </Card>
-            );
-          })}
+      {/* Role notice for Patient */}
+      {isPatient && (
+        <div className="p-3.5 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900">
+          Prescribed medication details are read-only for safety. Contact your family caregiver or
+          doctor if a prescription needs updating.
         </div>
       )}
 
-      {/* Add / Edit Modal */}
-      <Modal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title={editingMed ? 'Edit Medication' : 'Add Prescribed Medication'}
-        subtitle="Specify dosage, frequency, and instructions to maintain care schedule"
-      >
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <Input
-            label="Medication Name"
-            required
-            value={formData.name}
-            onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-            placeholder="e.g. Metformin Hydrochloride"
-          />
+      {/* Filters */}
+      {!isPatient && (
+        <Card>
+          <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {isNurse && (
+              <Select
+                label="Filter by Assigned Family"
+                value={selectedFamilyFilter}
+                onChange={(e) => setSelectedFamilyFilter(e.target.value)}
+                options={[
+                  { value: '', label: 'All Assigned Families' },
+                  ...families.map((f) => ({ value: f.id, label: f.familyName })),
+                ]}
+              />
+            )}
+            <Select
+              label="Filter by Patient"
+              value={selectedPatientFilter}
+              onChange={(e) => setSelectedPatientFilter(e.target.value)}
+              options={[
+                { value: '', label: 'All Patients' },
+                ...patients.map((p) => ({ value: p.id, label: p.fullName })),
+              ]}
+            />
+          </CardContent>
+        </Card>
+      )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Scheduled Doses Queue */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Scheduled Doses (Due, Overdue & Upcoming)</CardTitle>
+            <CardDescription>
+              Daily scheduled doses generated from active prescriptions
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {filteredSchedules.length === 0 ? (
+            <EmptyState title="No scheduled doses" description="Scheduled medication slots will appear here." />
+          ) : (
+            filteredSchedules.map((sched) => (
+              <div
+                key={sched.id}
+                className="p-3.5 rounded-md border border-slate-200 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-sm text-slate-900">
+                      {sched.medication?.name} ({sched.medication?.dosage})
+                    </span>
+                    <Badge
+                      variant={
+                        sched.status === 'GIVEN'
+                          ? 'success'
+                          : sched.status === 'NOT_GIVEN'
+                          ? 'danger'
+                          : sched.isOverdue
+                          ? 'danger'
+                          : 'warning'
+                      }
+                    >
+                      {sched.status === 'PENDING' && sched.isOverdue ? 'OVERDUE' : sched.status}
+                    </Badge>
+                  </div>
+                  <div className="text-xs text-slate-600 mt-1">
+                    Patient: <strong>{sched.patient?.fullName}</strong> · Date:{' '}
+                    <strong>{sched.scheduledDate}</strong> at <strong>{sched.scheduledTime}</strong> ·{' '}
+                    {sched.label} ({sched.medication?.timingInstruction})
+                  </div>
+                </div>
+
+                {isNurse && sched.status === 'PENDING' && (
+                  <Button
+                    size="sm"
+                    icon={ClipboardCheck}
+                    onClick={() => openRecordModalForSchedule(sched)}
+                  >
+                    Record Dose
+                  </Button>
+                )}
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Prescribed Medications List */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Pill className="w-4 h-4 text-blue-700" />
+              Prescribed Medicines ({filteredMedications.length})
+            </CardTitle>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {filteredMedications.length === 0 ? (
+            <EmptyState title="No medications listed" description="Add prescribed medicines to generate schedules." />
+          ) : (
+            filteredMedications.map((med) => (
+              <div
+                key={med.id}
+                className="p-4 rounded-md border border-slate-200 flex flex-wrap items-start justify-between gap-3"
+              >
+                <div className="space-y-1 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-slate-900">
+                      {med.name} — {med.dosage}
+                    </span>
+                    <Badge variant={med.isActive ? 'success' : 'neutral'}>
+                      {med.isActive ? 'Active' : 'Discontinued'}
+                    </Badge>
+                  </div>
+                  <div className="text-slate-600">
+                    Patient: <strong>{med.patient?.fullName}</strong> · Form: {med.form} ·{' '}
+                    {med.frequency} ({(med.scheduledTimes || []).join(', ')}) · {med.timingInstruction}
+                  </div>
+                  {med.prescribedBy && (
+                    <div className="text-slate-500">Prescribed by: {med.prescribedBy}</div>
+                  )}
+                  {med.notes && <div className="text-slate-500">Note: {med.notes}</div>}
+                </div>
+
+                {isFamily && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={Edit3}
+                      onClick={() => {
+                        setEditingMed(med);
+                        setMedForm({
+                          patientId: med.patientId,
+                          name: med.name,
+                          dosage: med.dosage,
+                          form: med.form,
+                          frequency: med.frequency,
+                          scheduledTimesText: (med.scheduledTimes || []).join(', '),
+                          timingInstruction: med.timingInstruction || '',
+                          prescribedBy: med.prescribedBy || '',
+                          notes: med.notes || '',
+                        });
+                        setShowAddMedModal(true);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={med.isActive ? 'danger' : 'outline'}
+                      onClick={() => handleToggleDiscontinue(med)}
+                    >
+                      {med.isActive ? 'Discontinue' : 'Reactivate'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Family Add/Edit Medication Modal */}
+      {isFamily && (
+        <Modal
+          isOpen={showAddMedModal}
+          onClose={() => setShowAddMedModal(false)}
+          title={editingMed ? 'Update Prescribed Medication' : 'Add Prescribed Medication'}
+          subtitle="Enter medicine details based on an existing doctor prescription"
+        >
+          <form onSubmit={handleSaveMedication} className="space-y-4">
+            {!editingMed && (
+              <Select
+                label="Select Patient"
+                required
+                value={medForm.patientId}
+                onChange={(e) => setMedForm({ ...medForm, patientId: e.target.value })}
+                options={patients.map((p) => ({ value: p.id, label: p.fullName }))}
+              />
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Medicine Name"
+                name="name"
+                required
+                value={medForm.name}
+                onChange={(e) => setMedForm({ ...medForm, name: e.target.value })}
+                placeholder=""
+              />
+              <Input
+                label="Dosage"
+                name="dosage"
+                required
+                value={medForm.dosage}
+                onChange={(e) => setMedForm({ ...medForm, dosage: e.target.value })}
+                placeholder=""
+              />
+              <Select
+                label="Form"
+                name="form"
+                value={medForm.form}
+                onChange={(e) => setMedForm({ ...medForm, form: e.target.value })}
+                options={['Tablet', 'Capsule', 'Syrup', 'Injection', 'Drops', 'Inhaler'].map(
+                  (f) => ({ value: f, label: f })
+                )}
+              />
+              <Input
+                label="Frequency"
+                name="frequency"
+                required
+                value={medForm.frequency}
+                onChange={(e) => setMedForm({ ...medForm, frequency: e.target.value })}
+                placeholder=""
+              />
+            </div>
             <Input
-              label="Dosage"
+              label="Scheduled Times (24h HH:mm, comma-separated)"
+              name="scheduledTimesText"
               required
-              value={formData.dosage}
-              onChange={(e) => setFormData({ ...formData, dosage: e.target.value })}
-              placeholder="e.g. 500 mg, 1 tablet, 5 ml"
+              value={medForm.scheduledTimesText}
+              onChange={(e) => setMedForm({ ...medForm, scheduledTimesText: e.target.value })}
+              placeholder=""
             />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Timing Instruction"
+                name="timingInstruction"
+                value={medForm.timingInstruction}
+                onChange={(e) => setMedForm({ ...medForm, timingInstruction: e.target.value })}
+                placeholder=""
+              />
+              <Input
+                label="Prescribed By"
+                name="prescribedBy"
+                value={medForm.prescribedBy}
+                onChange={(e) => setMedForm({ ...medForm, prescribedBy: e.target.value })}
+                placeholder=""
+              />
+            </div>
+            <Input
+              label="Clinical Notes"
+              name="notes"
+              value={medForm.notes}
+              onChange={(e) => setMedForm({ ...medForm, notes: e.target.value })}
+              placeholder=""
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setShowAddMedModal(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingMed}>
+                {savingMed ? 'Saving...' : editingMed ? 'Save Changes' : 'Create Medication'}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
 
-            <Select
-              label="Frequency"
-              value={formData.frequency}
-              onChange={(e) => setFormData({ ...formData, frequency: e.target.value })}
-              options={[
-                { value: 'Once Daily', label: 'Once Daily' },
-                { value: 'Twice Daily', label: 'Twice Daily' },
-                { value: 'Thrice Daily', label: 'Thrice Daily' },
-                { value: 'Every 8 Hours', label: 'Every 8 Hours' },
-                { value: 'As Needed (SOS)', label: 'As Needed (SOS)' },
-                { value: 'Weekly', label: 'Weekly' }
-              ]}
-            />
-          </div>
+      {/* Nurse Medication Recording Modal */}
+      {isNurse && (
+        <Modal
+          isOpen={showRecordModal}
+          onClose={() => setShowRecordModal(false)}
+          title="Record Medication Administration"
+          subtitle="Select family, patient, and scheduled medication, then document Given or Not Given"
+          maxWidth="max-w-2xl"
+        >
+          <form onSubmit={handleSubmitMedicationRecord} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Select
+                label="1. Assigned Family"
+                value={recFamilyId}
+                onChange={(e) => {
+                  const famId = e.target.value;
+                  setRecFamilyId(famId);
+                  const nextPat = patients.find(
+                    (p) => !famId || p.families?.some((f) => f.familyId === famId)
+                  );
+                  setRecPatientId(nextPat?.id || '');
+                  setRecScheduleId('');
+                  setRecMedicationId('');
+                }}
+                options={[
+                  { value: '', label: 'Select Family...' },
+                  ...families.map((f) => ({ value: f.id, label: f.familyName })),
+                ]}
+              />
+              <Select
+                label="2. Patient"
+                required
+                value={recPatientId}
+                onChange={(e) => {
+                  setRecPatientId(e.target.value);
+                  setRecScheduleId('');
+                  const firstMed = medications.find(
+                    (m) => m.patientId === e.target.value && m.isActive
+                  );
+                  setRecMedicationId(firstMed?.id || '');
+                }}
+                options={[
+                  { value: '', label: 'Select Patient...' },
+                  ...recordPatients.map((p) => ({ value: p.id, label: p.fullName })),
+                ]}
+              />
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Select
-              label="Administration Timing"
-              value={formData.timing}
-              onChange={(e) => setFormData({ ...formData, timing: e.target.value })}
-              options={[
-                { value: 'After Food', label: 'After Food (Post meal)' },
-                { value: 'Before Food', label: 'Before Food (Empty stomach)' },
-                { value: 'With Food', label: 'With Food' },
-                { value: 'Night (Bedtime)', label: 'Night (Bedtime)' }
-              ]}
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Select
+                label="3. Scheduled Dose Slot"
+                value={recScheduleId}
+                onChange={(e) => {
+                  const sid = e.target.value;
+                  setRecScheduleId(sid);
+                  const found = schedules.find((s) => s.id === sid);
+                  if (found) setRecMedicationId(found.medicationId);
+                }}
+                options={[
+                  { value: '', label: 'Unscheduled / Manual Dose' },
+                  ...recordSchedulesForPatient.map((s) => ({
+                    value: s.id,
+                    label: `${s.scheduledDate} ${s.scheduledTime} — ${s.medication?.name}`,
+                  })),
+                ]}
+              />
+              <Select
+                label="Medication"
+                required
+                value={recMedicationId}
+                onChange={(e) => setRecMedicationId(e.target.value)}
+                disabled={Boolean(recScheduleId)}
+                options={[
+                  { value: '', label: 'Select Medication...' },
+                  ...recordMedicationsForPatient.map((m) => ({
+                    value: m.id,
+                    label: `${m.name} (${m.dosage})`,
+                  })),
+                ]}
+              />
+            </div>
+
+            {selectedMedObj && (
+              <div className="p-3 rounded-md bg-blue-50 border border-blue-200 text-xs text-blue-900">
+                <strong>4. Dose Review:</strong> {selectedMedObj.name} ·{' '}
+                <strong>{selectedMedObj.dosage}</strong> · {selectedMedObj.timingInstruction || 'As directed'}
+                {selectedScheduleObj && (
+                  <span>
+                    {' '}
+                    · Scheduled: {selectedScheduleObj.scheduledDate} at {selectedScheduleObj.scheduledTime}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* 5. Given vs Not Given */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
+                5. Administration Outcome <span className="text-rose-500">*</span>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRecStatus('GIVEN')}
+                  className={`p-3 rounded-md border text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                    recStatus === 'GIVEN'
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-800 ring-1 ring-emerald-600'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Given
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecStatus('NOT_GIVEN')}
+                  className={`p-3 rounded-md border text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                    recStatus === 'NOT_GIVEN'
+                      ? 'bg-rose-50 border-rose-600 text-rose-800 ring-1 ring-rose-600'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <XCircle className="w-4 h-4" />
+                  Not Given
+                </button>
+              </div>
+            </div>
+
+            {recStatus === 'NOT_GIVEN' && (
+              <Input
+                label="6. Reason Dose Was Not Given (Required)"
+                name="reasonIfNotGiven"
+                required
+                value={recReason}
+                onChange={(e) => setRecReason(e.target.value)}
+                placeholder=""
+              />
+            )}
 
             <Input
-              label="Scheduled Dose Time"
-              type="time"
-              value={formData.time_of_day}
-              onChange={(e) => setFormData({ ...formData, time_of_day: e.target.value })}
-            />
-          </div>
-
-          <Input
-            label="Prescribed By (Doctor)"
-            value={formData.prescribed_by}
-            onChange={(e) => setFormData({ ...formData, prescribed_by: e.target.value })}
-            placeholder="e.g. Dr. K. S. Murthy"
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input
-              label="Start Date"
-              type="date"
-              value={formData.start_date}
-              onChange={(e) => setFormData({ ...formData, start_date: e.target.value })}
+              label="7. Optional Nurse Note"
+              name="notes"
+              value={recNotes}
+              onChange={(e) => setRecNotes(e.target.value)}
+              placeholder=""
             />
 
-            <Select
-              label="Prescription Status"
-              value={formData.status}
-              onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-              options={[
-                { value: 'active', label: 'Active Schedule' },
-                { value: 'paused', label: 'Paused' },
-                { value: 'completed', label: 'Completed / Stopped' }
-              ]}
+            {/* 8. Live Browser Camera / File Upload */}
+            <CameraCapture
+              file={recPhoto}
+              onFileChange={setRecPhoto}
+              disabled={submittingRecord}
             />
-          </div>
 
-          <Input
-            label="Special Clinical Instructions"
-            value={formData.instructions}
-            onChange={(e) => setFormData({ ...formData, instructions: e.target.value })}
-            placeholder="e.g. Drink a full glass of water. Do not crush."
-          />
+            <div className="p-2.5 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+              <span>
+                Submitted records preserve the nurse actor and timestamps permanently. Any later
+                corrections are logged as separate audit events.
+              </span>
+            </div>
 
-          <div className="mt-6 flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-            <Button variant="secondary" onClick={() => setIsModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary">
-              {editingMed ? 'Save Changes' : 'Add Medication'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Delete Confirmation */}
-      <ConfirmDialog
-        isOpen={Boolean(deleteConfirmId)}
-        onClose={() => setDeleteConfirmId(null)}
-        onConfirm={() => {
-          if (deleteConfirmId) {
-            deleteMedication(deleteConfirmId);
-            setDeleteConfirmId(null);
-          }
-        }}
-        title="Remove Medication Prescription"
-        message="Are you sure you want to delete this medication? Existing reminders and history will remain recorded."
-        confirmLabel="Remove Prescription"
-      />
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button variant="secondary" onClick={() => setShowRecordModal(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingRecord}>
+                {submittingRecord ? 'Submitting Record...' : '9. Submit Medication Record'}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 };

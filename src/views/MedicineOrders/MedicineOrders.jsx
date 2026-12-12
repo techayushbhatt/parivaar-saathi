@@ -1,0 +1,303 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useApp } from '../../hooks/useApp.js';
+import api from '../../services/apiClient.js';
+import { ShoppingBag, Plus, ExternalLink, PackageCheck, AlertTriangle } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card.jsx';
+import Button from '../../components/ui/Button.jsx';
+import Badge from '../../components/ui/Badge.jsx';
+import Input from '../../components/ui/Input.jsx';
+import Select from '../../components/ui/Select.jsx';
+import Modal from '../../components/ui/Modal.jsx';
+import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
+import EmptyState from '../../components/common/EmptyState.jsx';
+
+export const MedicineOrders = () => {
+  const { addToast } = useApp();
+  const [items, setItems] = useState([]);
+  const [patients, setPatients] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [stockFilter, setStockFilter] = useState('ALL');
+
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [form, setForm] = useState({
+    patientId: '',
+    medicineName: '',
+    dosage: '',
+    currentStock: '',
+    unit: '',
+    lowStockThreshold: '',
+    expiryDate: '',
+    pharmacyName: '',
+    externalPharmacyUrl: '',
+    notes: '',
+  });
+
+  const [restockItem, setRestockItem] = useState(null);
+  const [newStockValue, setNewStockValue] = useState('');
+
+  const loadData = useCallback(async () => {
+    try {
+      const [invRes, patRes] = await Promise.all([api.get('/inventory'), api.get('/patients')]);
+      setItems(invRes.data?.items || []);
+      const pats = patRes.data?.patients || [];
+      setPatients(pats);
+      if (pats[0] && !form.patientId) {
+        setForm((prev) => ({ ...prev, patientId: pats[0].id }));
+      }
+    } catch (err) {
+      addToast(err.message || 'Failed to load medicine inventory', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [addToast, form.patientId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const filtered = useMemo(() => {
+    if (stockFilter === 'ALL') return items;
+    return items.filter((i) => i.stockStatus === stockFilter);
+  }, [items, stockFilter]);
+
+  const handleAddItem = async (e) => {
+    e.preventDefault();
+    try {
+      await api.post('/inventory', {
+        ...form,
+        patientId: form.patientId || null,
+        currentStock: Number(form.currentStock),
+        lowStockThreshold: Number(form.lowStockThreshold),
+      });
+      addToast('Medicine added to inventory.', 'success');
+      setShowAddModal(false);
+      setForm((prev) => ({ ...prev, medicineName: '', dosage: '', notes: '' }));
+      await loadData();
+    } catch (err) {
+      addToast(err.message || 'Could not add inventory item', 'error');
+    }
+  };
+
+  const handleSaveRestock = async (e) => {
+    e.preventDefault();
+    if (!restockItem) return;
+    try {
+      await api.patch(`/inventory/${restockItem.id}`, {
+        currentStock: Number(newStockValue),
+      });
+      addToast(`Updated stock for ${restockItem.medicineName}.`, 'success');
+      setRestockItem(null);
+      await loadData();
+    } catch (err) {
+      addToast(err.message || 'Could not update stock', 'error');
+    }
+  };
+
+  if (loading) return <LoadingSpinner label="Loading medicine inventory..." />;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+            Medicine Orders & Inventory
+          </h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Track manual medicine stock levels, identify low/out-of-stock alerts, and open external pharmacy links.
+          </p>
+        </div>
+        <Button icon={Plus} onClick={() => setShowAddModal(true)}>
+          Add Inventory Item
+        </Button>
+      </div>
+
+      <div className="p-3 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-center gap-2">
+        <AlertTriangle className="w-4 h-4 text-sky-700 flex-shrink-0" />
+        <span>
+          Manual Inventory Prototype: Stock quantities are maintained manually. External pharmacy
+          links open third-party pharmacy sites; in-app payments and live delivery tracking are not enabled.
+        </span>
+      </div>
+
+      {/* Filter buttons */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { key: 'ALL', label: `All (${items.length})` },
+          { key: 'OUT_OF_STOCK', label: `Out of Stock (${items.filter((i) => i.stockStatus === 'OUT_OF_STOCK').length})` },
+          { key: 'LOW_STOCK', label: `Low Stock (${items.filter((i) => i.stockStatus === 'LOW_STOCK').length})` },
+          { key: 'IN_STOCK', label: `In Stock (${items.filter((i) => i.stockStatus === 'IN_STOCK').length})` },
+        ].map((btn) => (
+          <Button
+            key={btn.key}
+            size="sm"
+            variant={stockFilter === btn.key ? 'primary' : 'secondary'}
+            onClick={() => setStockFilter(btn.key)}
+          >
+            {btn.label}
+          </Button>
+        ))}
+      </div>
+
+      {filtered.length === 0 ? (
+        <EmptyState icon={ShoppingBag} title="No inventory items match" description="Add medicines to monitor stock thresholds." />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {filtered.map((item) => (
+            <Card key={item.id}>
+              <CardHeader>
+                <div>
+                  <CardTitle>
+                    {item.medicineName} {item.dosage ? `(${item.dosage})` : ''}
+                  </CardTitle>
+                  <CardDescription>
+                    {item.patient ? `For ${item.patient.fullName}` : 'Shared Family Medicine Box'}
+                  </CardDescription>
+                </div>
+                <Badge
+                  variant={
+                    item.stockStatus === 'OUT_OF_STOCK'
+                      ? 'danger'
+                      : item.stockStatus === 'LOW_STOCK'
+                      ? 'warning'
+                      : 'success'
+                  }
+                >
+                  {item.stockStatus.replace(/_/g, ' ')}
+                </Badge>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                <div>
+                  <strong>Current Stock:</strong> {item.currentStock} {item.unit} (Alert below{' '}
+                  {item.lowStockThreshold})
+                </div>
+                {item.expiryDate && <div><strong>Expiry:</strong> {item.expiryDate}</div>}
+                {item.pharmacyName && <div><strong>Pharmacy Option:</strong> {item.pharmacyName}</div>}
+                {item.notes && <div className="text-slate-600">{item.notes}</div>}
+
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap justify-between items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={PackageCheck}
+                    onClick={() => {
+                      setRestockItem(item);
+                      setNewStockValue(String(item.currentStock));
+                    }}
+                  >
+                    Update Stock
+                  </Button>
+                  {item.externalPharmacyUrl && (
+                    <a
+                      href={item.externalPharmacyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      <span>Open External Pharmacy</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* Add Inventory Modal */}
+      <Modal isOpen={showAddModal} onClose={() => setShowAddModal(false)} title="Add Medicine Inventory">
+        <form onSubmit={handleAddItem} className="space-y-4">
+          <Select
+            label="Patient (Optional)"
+            value={form.patientId}
+            onChange={(e) => setForm({ ...form, patientId: e.target.value })}
+            options={[
+              { value: '', label: 'Shared Family Stock' },
+              ...patients.map((p) => ({ value: p.id, label: p.fullName })),
+            ]}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Medicine Name"
+              required
+              value={form.medicineName}
+              onChange={(e) => setForm({ ...form, medicineName: e.target.value })}
+            />
+            <Input
+              label="Dosage"
+              value={form.dosage}
+              onChange={(e) => setForm({ ...form, dosage: e.target.value })}
+              placeholder=""
+            />
+            <Input
+              label="Current Quantity"
+              type="number"
+              min="0"
+              required
+              value={form.currentStock}
+              onChange={(e) => setForm({ ...form, currentStock: e.target.value })}
+            />
+            <Input
+              label="Unit"
+              value={form.unit}
+              onChange={(e) => setForm({ ...form, unit: e.target.value })}
+              placeholder=""
+            />
+            <Input
+              label="Low Stock Alert Threshold"
+              type="number"
+              min="1"
+              required
+              value={form.lowStockThreshold}
+              onChange={(e) => setForm({ ...form, lowStockThreshold: e.target.value })}
+            />
+            <Input
+              label="Expiry Date"
+              type="date"
+              value={form.expiryDate}
+              onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+            />
+          </div>
+          <Input
+            label="Pharmacy Name"
+            value={form.pharmacyName}
+            onChange={(e) => setForm({ ...form, pharmacyName: e.target.value })}
+          />
+          <Input
+            label="External Pharmacy Reference URL"
+            value={form.externalPharmacyUrl}
+            onChange={(e) => setForm({ ...form, externalPharmacyUrl: e.target.value })}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setShowAddModal(false)}>Cancel</Button>
+            <Button type="submit">Add to Inventory</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Update Stock Modal */}
+      <Modal
+        isOpen={Boolean(restockItem)}
+        onClose={() => setRestockItem(null)}
+        title={`Update Stock — ${restockItem?.medicineName || ''}`}
+      >
+        <form onSubmit={handleSaveRestock} className="space-y-4">
+          <Input
+            label={`New Quantity (${restockItem?.unit || 'units'})`}
+            type="number"
+            min="0"
+            required
+            value={newStockValue}
+            onChange={(e) => setNewStockValue(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setRestockItem(null)}>Cancel</Button>
+            <Button type="submit">Save Stock Count</Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+export default MedicineOrders;

@@ -1,0 +1,510 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         String   // NURSE | FAMILY_MEMBER | PATIENT
+  phone        String?
+  avatarUrl    String?
+  preferences  String   @default("{}")
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions              Session[]
+  nurseProfile          NurseProfile?
+  familyProfile         FamilyProfile?
+  patientProfile        PatientProfile?
+  sentInvitations       Invitation[]              @relation("InvitedBy")
+  nurseAssignmentsMade  NurseAssignment[]         @relation("AssignedBy")
+  medicationsCreated    Medication[]              @relation("MedCreatedBy")
+  medicationRecords     MedicationRecord[]        @relation("NurseRecords")
+  uploadedAttachments   RecordAttachment[]
+  recordAudits          RecordAudit[]
+  careTasksAssigned     CareTask[]                @relation("TaskAssignee")
+  careTasksCreated      CareTask[]                @relation("TaskCreator")
+  appointmentsCreated   Appointment[]             @relation("AppointmentCreator")
+  complaintsSubmitted   Complaint[]               @relation("ComplaintSubmitter")
+  complaintsAssigned    Complaint[]               @relation("ComplaintAssignee")
+  remindersCreated      Reminder[]
+  notifications         Notification[]
+  activityLogs          ActivityLog[]
+  conversationsCreated  Conversation[]
+  conversationMembers   ConversationParticipant[]
+  messagesSent          Message[]
+
+  @@index([role])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Invitation {
+  id              String    @id @default(cuid())
+  email           String
+  role            String    // PATIENT | NURSE
+  familyId        String?
+  patientId       String?
+  tokenHash       String    @unique
+  code            String    @unique
+  invitedByUserId String
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  invitedBy User @relation("InvitedBy", fields: [invitedByUserId], references: [id])
+
+  @@index([email])
+  @@index([familyId])
+}
+
+model NurseProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  licenseNumber   String?
+  qualification   String?
+  specialization  String?
+  shiftPreference String?
+  yearsExperience Int?
+  bio             String?
+  isAvailable     Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user        User              @relation(fields: [userId], references: [id])
+  assignments NurseAssignment[]
+}
+
+model FamilyProfile {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  familyName     String
+  familyCode     String   @unique
+  address        String?
+  city           String?
+  emergencyNotes String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user              User                @relation(fields: [userId], references: [id])
+  familyPatients    FamilyPatient[]
+  nurseAssignments  NurseAssignment[]
+  medications       Medication[]
+  schedules         MedicationSchedule[]
+  medicationRecords MedicationRecord[]
+  careTasks         CareTask[]
+  appointments      Appointment[]
+  complaints        Complaint[]
+  reminders         Reminder[]
+  activityLogs      ActivityLog[]
+  conversations     Conversation[]
+  inventoryItems    MedicineInventory[]
+}
+
+model PatientProfile {
+  id                       String   @id @default(cuid())
+  userId                   String?  @unique
+  fullName                 String
+  dateOfBirth              String?
+  gender                   String?
+  bloodGroup               String?
+  contactNumber            String?
+  medicalConditions        String   @default("[]")
+  allergies                String   @default("[]")
+  emergencyContactName     String?
+  emergencyContactRelation String?
+  emergencyContactPhone    String?
+  primaryDoctorName        String?
+  primaryDoctorClinic      String?
+  primaryDoctorPhone       String?
+  notes                    String?
+  isActive                 Boolean  @default(true)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  user              User?                @relation(fields: [userId], references: [id])
+  familyLinks       FamilyPatient[]
+  medications       Medication[]
+  schedules         MedicationSchedule[]
+  medicationRecords MedicationRecord[]
+  careTasks         CareTask[]
+  appointments      Appointment[]
+  complaints        Complaint[]
+  reminders         Reminder[]
+  activityLogs      ActivityLog[]
+  conversations     Conversation[]
+  inventoryItems    MedicineInventory[]
+}
+
+model FamilyPatient {
+  id           String   @id @default(cuid())
+  familyId     String
+  patientId    String
+  relationship String
+  isPrimary    Boolean  @default(true)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  family  FamilyProfile  @relation(fields: [familyId], references: [id])
+  patient PatientProfile @relation(fields: [patientId], references: [id])
+
+  @@unique([familyId, patientId])
+  @@index([patientId])
+}
+
+model NurseAssignment {
+  id               String    @id @default(cuid())
+  nurseId          String
+  familyId         String
+  assignedByUserId String?
+  status           String    @default("ACTIVE") // ACTIVE | INACTIVE
+  shiftLabel       String?
+  notes            String?
+  assignedAt       DateTime  @default(now())
+  endedAt          DateTime?
+
+  nurse      NurseProfile  @relation(fields: [nurseId], references: [id])
+  family     FamilyProfile @relation(fields: [familyId], references: [id])
+  assignedBy User?         @relation("AssignedBy", fields: [assignedByUserId], references: [id])
+
+  @@index([nurseId, status])
+  @@index([familyId, status])
+}
+
+model Medication {
+  id                String   @id @default(cuid())
+  patientId         String
+  familyId          String
+  name              String
+  dosage            String
+  form              String   @default("Tablet")
+  frequency         String
+  scheduledTimes    String   @default("[]") // JSON array of HH:mm
+  timingInstruction String?
+  prescribedBy      String?
+  prescriptionRef   String?
+  startDate         String?
+  endDate           String?
+  notes             String?
+  isActive          Boolean  @default(true)
+  createdByUserId   String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  patient        PatientProfile       @relation(fields: [patientId], references: [id])
+  family         FamilyProfile        @relation(fields: [familyId], references: [id])
+  createdBy      User                 @relation("MedCreatedBy", fields: [createdByUserId], references: [id])
+  schedules      MedicationSchedule[]
+  records        MedicationRecord[]
+  inventoryItems MedicineInventory[]
+
+  @@index([patientId, isActive])
+  @@index([familyId])
+}
+
+model MedicationSchedule {
+  id            String   @id @default(cuid())
+  medicationId  String
+  patientId     String
+  familyId      String
+  scheduledDate String   // YYYY-MM-DD
+  scheduledTime String   // HH:mm
+  label         String?
+  status        String   @default("PENDING") // PENDING | GIVEN | NOT_GIVEN | MISSED
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  medication Medication         @relation(fields: [medicationId], references: [id])
+  patient    PatientProfile     @relation(fields: [patientId], references: [id])
+  family     FamilyProfile      @relation(fields: [familyId], references: [id])
+  records    MedicationRecord[]
+
+  @@unique([medicationId, scheduledDate, scheduledTime])
+  @@index([patientId, scheduledDate])
+  @@index([familyId, scheduledDate])
+}
+
+model MedicationRecord {
+  id                   String   @id @default(cuid())
+  scheduleId           String?
+  medicationId         String
+  patientId            String
+  familyId             String
+  nurseUserId          String
+  scheduledAt          DateTime
+  recordedAt           DateTime @default(now())
+  administrationStatus String   // GIVEN | NOT_GIVEN
+  reasonIfNotGiven     String?
+  notes                String?
+  proofStatus          String   // PHOTO_CAPTURED | REPORTED_NO_PHOTO | NEEDS_REVIEW
+  createdAt            DateTime @default(now())
+
+  schedule    MedicationSchedule? @relation(fields: [scheduleId], references: [id])
+  medication  Medication          @relation(fields: [medicationId], references: [id])
+  patient     PatientProfile      @relation(fields: [patientId], references: [id])
+  family      FamilyProfile       @relation(fields: [familyId], references: [id])
+  nurse       User                @relation("NurseRecords", fields: [nurseUserId], references: [id])
+  attachments RecordAttachment[]
+  audits      RecordAudit[]
+
+  @@index([familyId, recordedAt])
+  @@index([patientId, recordedAt])
+  @@index([nurseUserId])
+}
+
+model RecordAttachment {
+  id                 String   @id @default(cuid())
+  medicationRecordId String
+  fileName           String
+  originalName       String
+  mimeType           String
+  fileSize           Int
+  storagePath        String
+  uploadedByUserId   String
+  createdAt          DateTime @default(now())
+
+  medicationRecord MedicationRecord @relation(fields: [medicationRecordId], references: [id])
+  uploadedBy       User             @relation(fields: [uploadedByUserId], references: [id])
+
+  @@index([medicationRecordId])
+}
+
+model RecordAudit {
+  id                 String   @id @default(cuid())
+  medicationRecordId String
+  actorUserId        String
+  actionType         String   // CREATED | CORRECTION | STATUS_REVIEW
+  correctedStatus    String?
+  correctedReason    String?
+  correctedNotes     String?
+  reason             String
+  createdAt          DateTime @default(now())
+
+  medicationRecord MedicationRecord @relation(fields: [medicationRecordId], references: [id])
+  actor            User             @relation(fields: [actorUserId], references: [id])
+
+  @@index([medicationRecordId, createdAt])
+}
+
+model CareTask {
+  id                  String    @id @default(cuid())
+  familyId            String
+  patientId           String
+  assignedNurseUserId String?
+  createdByUserId     String
+  title               String
+  category            String    @default("General Care")
+  description         String?
+  scheduledDate       String
+  scheduledTime       String?
+  status              String    @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | SKIPPED
+  priority            String    @default("MEDIUM")  // LOW | MEDIUM | HIGH
+  completedAt         DateTime?
+  completionNotes     String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  family        FamilyProfile  @relation(fields: [familyId], references: [id])
+  patient       PatientProfile @relation(fields: [patientId], references: [id])
+  assignedNurse User?          @relation("TaskAssignee", fields: [assignedNurseUserId], references: [id])
+  createdBy     User           @relation("TaskCreator", fields: [createdByUserId], references: [id])
+
+  @@index([familyId, scheduledDate])
+  @@index([patientId, status])
+}
+
+model Appointment {
+  id               String   @id @default(cuid())
+  familyId         String
+  patientId        String
+  createdByUserId  String
+  doctorName       String
+  specialty        String?
+  clinicOrLocation String?
+  appointmentDate  String
+  appointmentTime  String
+  appointmentType  String   @default("IN_PERSON") // IN_PERSON | TELECONSULTATION | FOLLOW_UP | DIAGNOSTIC
+  status           String   @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED | RESCHEDULED
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  family    FamilyProfile  @relation(fields: [familyId], references: [id])
+  patient   PatientProfile @relation(fields: [patientId], references: [id])
+  createdBy User           @relation("AppointmentCreator", fields: [createdByUserId], references: [id])
+
+  @@index([familyId, appointmentDate])
+  @@index([patientId])
+}
+
+model Complaint {
+  id                String   @id @default(cuid())
+  familyId          String
+  patientId         String?
+  submittedByUserId String
+  assignedToUserId  String?
+  title             String
+  category          String
+  description       String
+  priority          String   @default("MEDIUM")
+  status            String   @default("SUBMITTED") // SUBMITTED | UNDER_REVIEW | IN_PROGRESS | RESOLVED | CLOSED
+  resolutionNotes   String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  family      FamilyProfile   @relation(fields: [familyId], references: [id])
+  patient     PatientProfile? @relation(fields: [patientId], references: [id])
+  submittedBy User            @relation("ComplaintSubmitter", fields: [submittedByUserId], references: [id])
+  assignedTo  User?           @relation("ComplaintAssignee", fields: [assignedToUserId], references: [id])
+
+  @@index([familyId, status])
+}
+
+model Reminder {
+  id              String   @id @default(cuid())
+  familyId        String
+  patientId       String?
+  createdByUserId String
+  title           String
+  description     String?
+  remindDate      String
+  remindTime      String?
+  category        String   @default("GENERAL")
+  isCompleted     Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  family    FamilyProfile   @relation(fields: [familyId], references: [id])
+  patient   PatientProfile? @relation(fields: [patientId], references: [id])
+  createdBy User            @relation(fields: [createdByUserId], references: [id])
+
+  @@index([familyId, remindDate])
+}
+
+model Notification {
+  id                String    @id @default(cuid())
+  userId            String
+  type              String
+  title             String
+  message           String
+  relatedEntityType String?
+  relatedEntityId   String?
+  isRead            Boolean   @default(false)
+  readAt            DateTime?
+  createdAt         DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model ActivityLog {
+  id           String   @id @default(cuid())
+  userId       String
+  familyId     String?
+  patientId    String?
+  actionType   String
+  entityType   String
+  entityId     String?
+  summary      String
+  metadataJson String?
+  createdAt    DateTime @default(now())
+
+  user    User            @relation(fields: [userId], references: [id])
+  family  FamilyProfile?  @relation(fields: [familyId], references: [id])
+  patient PatientProfile? @relation(fields: [patientId], references: [id])
+
+  @@index([familyId, createdAt])
+  @@index([patientId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model Conversation {
+  id              String   @id @default(cuid())
+  familyId        String
+  patientId       String?
+  subject         String
+  createdByUserId String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  family       FamilyProfile             @relation(fields: [familyId], references: [id])
+  patient      PatientProfile?           @relation(fields: [patientId], references: [id])
+  createdBy    User                      @relation(fields: [createdByUserId], references: [id])
+  participants ConversationParticipant[]
+  messages     Message[]
+
+  @@index([familyId, updatedAt])
+}
+
+model ConversationParticipant {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderUserId   String
+  body           String
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderUserId], references: [id])
+
+  @@index([conversationId, createdAt])
+}
+
+model MedicineInventory {
+  id                  String    @id @default(cuid())
+  familyId            String
+  patientId           String?
+  medicationId        String?
+  medicineName        String
+  dosage              String?
+  currentStock        Int       @default(0)
+  unit                String    @default("tablets")
+  lowStockThreshold   Int       @default(10)
+  expiryDate          String?
+  pharmacyName        String?
+  externalPharmacyUrl String?
+  lastRestockedAt     DateTime?
+  notes               String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  family     FamilyProfile   @relation(fields: [familyId], references: [id])
+  patient    PatientProfile? @relation(fields: [patientId], references: [id])
+  medication Medication?     @relation(fields: [medicationId], references: [id])
+
+  @@index([familyId])
+  @@index([patientId])
+}

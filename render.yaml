@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: parivaar-saathi
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build:render
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_COOKIE_NAME
+        value: parivaar_sid
+      - key: SESSION_TTL_HOURS
+        value: "72"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
