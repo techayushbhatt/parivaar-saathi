@@ -8,7 +8,7 @@ export const Layout = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
         {/* Top Header (fixed) */}
         <Header onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)} />
 

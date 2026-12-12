@@ -243,6 +243,23 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await expect(toggleBtn).toBeVisible();
     await toggleBtn.click();
     await expect(page.getByRole('link', { name: 'Settings' })).toBeVisible();
+
+    // Settings Dark / Light mode toggle & persistence
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.locator('select[name="theme"]').selectOption('dark');
+    await expect(page.locator('html')).toHaveClass(/dark/);
+    const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(darkBg).toBe('rgb(2, 6, 23)');
+
+    // Persists across reload
+    await page.reload();
+    await expect(page.locator('html')).toHaveClass(/dark/);
+
+    // Switch back to light mode
+    await page.locator('select[name="theme"]').selectOption('light');
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+    const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(lightBg).not.toBe('rgb(2, 6, 23)');
   });
 
   test('5. Camera permission denied error handling without crash', async ({ page }) => {

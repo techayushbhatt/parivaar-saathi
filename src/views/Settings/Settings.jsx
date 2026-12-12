@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../hooks/useApp.js';
+import { applyAppearancePreferences } from '../../context/AppContext.jsx';
 import api from '../../services/apiClient.js';
 import { User, Palette, Bell, Globe, Shield, HelpCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card.jsx';
@@ -9,7 +10,7 @@ import Select from '../../components/ui/Select.jsx';
 import Toggle from '../../components/ui/Toggle.jsx';
 
 export const Settings = () => {
-  const { currentUser, refreshUser, addToast } = useApp();
+  const { currentUser, setCurrentUser, refreshUser, addToast } = useApp();
   const prefs = currentUser?.preferences || {};
   const role = currentUser?.role;
 
@@ -40,6 +41,30 @@ export const Settings = () => {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    applyAppearancePreferences({ theme, fontSize, highContrast });
+  }, [theme, fontSize, highContrast]);
+
+  const handleAppearanceChange = async (nextPartial) => {
+    const updatedPrefs = {
+      ...(currentUser?.preferences || {}),
+      theme,
+      fontSize,
+      highContrast,
+      inAppAlerts,
+      language,
+      timezone,
+      ...nextPartial,
+    };
+    applyAppearancePreferences(updatedPrefs);
+    setCurrentUser((prev) => (prev ? { ...prev, preferences: updatedPrefs } : prev));
+    try {
+      await api.patch('/users/me', { preferences: updatedPrefs });
+    } catch {
+      // User can still retry via Save button if offline
+    }
+  };
 
   const handleSaveProfileAndPrefs = async (e) => {
     e.preventDefault();
@@ -175,8 +200,13 @@ export const Settings = () => {
             <CardContent className="space-y-4">
               <Select
                 label="Theme"
+                name="theme"
                 value={theme}
-                onChange={(e) => setTheme(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTheme(val);
+                  handleAppearanceChange({ theme: val });
+                }}
                 options={[
                   { value: 'light', label: 'Light (Clinical Default)' },
                   { value: 'dark', label: 'Dark Mode' },
@@ -184,8 +214,13 @@ export const Settings = () => {
               />
               <Select
                 label="Text Size"
+                name="fontSize"
                 value={fontSize}
-                onChange={(e) => setFontSize(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFontSize(val);
+                  handleAppearanceChange({ fontSize: val });
+                }}
                 options={[
                   { value: 'medium', label: 'Standard (16px)' },
                   { value: 'large', label: 'Large (17px — Recommended for Seniors)' },
@@ -196,7 +231,10 @@ export const Settings = () => {
                 label="High Contrast Borders"
                 description="Enhances border visibility for readability"
                 checked={highContrast}
-                onChange={setHighContrast}
+                onChange={(val) => {
+                  setHighContrast(val);
+                  handleAppearanceChange({ highContrast: val });
+                }}
               />
             </CardContent>
           </Card>

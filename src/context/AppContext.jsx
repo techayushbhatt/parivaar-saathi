@@ -3,6 +3,30 @@ import api, { setOnUnauthorized } from '../services/apiClient.js';
 
 export const AppContext = createContext(null);
 
+export function applyAppearancePreferences(prefs = {}) {
+  const root = document.documentElement;
+
+  if (prefs.theme === 'dark') {
+    root.classList.add('dark');
+  } else {
+    root.classList.remove('dark');
+  }
+
+  if (prefs.fontSize === 'large') {
+    root.style.fontSize = '17px';
+  } else if (prefs.fontSize === 'xl') {
+    root.style.fontSize = '19px';
+  } else {
+    root.style.fontSize = '16px';
+  }
+
+  if (prefs.highContrast) {
+    root.classList.add('high-contrast');
+  } else {
+    root.classList.remove('high-contrast');
+  }
+}
+
 export const AppProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -27,28 +51,7 @@ export const AppProvider = ({ children }) => {
 
   // Apply user accessibility & appearance preferences to document
   useEffect(() => {
-    const prefs = currentUser?.preferences || {};
-    const root = document.documentElement;
-
-    if (prefs.theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-
-    if (prefs.fontSize === 'large') {
-      root.style.fontSize = '17px';
-    } else if (prefs.fontSize === 'xl') {
-      root.style.fontSize = '19px';
-    } else {
-      root.style.fontSize = '16px';
-    }
-
-    if (prefs.highContrast) {
-      root.classList.add('high-contrast');
-    } else {
-      root.classList.remove('high-contrast');
-    }
+    applyAppearancePreferences(currentUser?.preferences || {});
   }, [currentUser]);
 
   const refreshUnreadCount = useCallback(async () => {
