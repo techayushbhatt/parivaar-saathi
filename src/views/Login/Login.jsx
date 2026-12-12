@@ -342,7 +342,7 @@ export const Login = () => {
                           required
                           value={inviteCode}
                           onChange={(e) => setInviteCode(e.target.value)}
-                          placeholder=""
+                          placeholder="Enter invitation code"
                           icon={KeyRound}
                         />
                         <Button type="button" variant="secondary" onClick={handleVerifyInvite}>
@@ -367,8 +367,7 @@ export const Login = () => {
                         required
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder=""
-                        icon={User}
+                        placeholder="Enter your full name"
                       />
                       <Input
                         label="Phone Number"
@@ -376,7 +375,7 @@ export const Login = () => {
                         type="tel"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
-                        placeholder=""
+                        placeholder="Enter phone number"
                         icon={Phone}
                       />
                     </>
@@ -388,7 +387,7 @@ export const Login = () => {
                       name="familyName"
                       value={familyName}
                       onChange={(e) => setFamilyName(e.target.value)}
-                      placeholder=""
+                      placeholder="Enter family circle name"
                       icon={Home}
                       helperText="Public registration creates a Family Member account. Nurses and Patients join via invitation."
                     />
@@ -397,10 +396,7 @@ export const Login = () => {
                   {mode === 'invite' && inviteInfo?.role === 'NURSE' && (
                     <Input
                       label="Nursing Qualification"
-                      name="qualification"
-                      value={qualification}
-                      onChange={(e) => setQualification(e.target.value)}
-                      placeholder=""
+                      placeholder="Enter your nursing qualification"
                     />
                   )}
 
@@ -412,7 +408,7 @@ export const Login = () => {
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder=""
+                      placeholder="Enter your email address"
                       icon={Mail}
                     />
                   )}
@@ -424,7 +420,11 @@ export const Login = () => {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder=""
+                    placeholder={
+                      mode === 'login'
+                        ? 'Enter your password'
+                        : 'Create a password (min. 8 characters)'
+                    }
                     icon={Lock}
                   />
 

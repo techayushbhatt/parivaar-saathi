@@ -489,7 +489,7 @@ export const Medications = () => {
                 required
                 value={medForm.name}
                 onChange={(e) => setMedForm({ ...medForm, name: e.target.value })}
-                placeholder=""
+                placeholder="Enter medicine name"
               />
               <Input
                 label="Dosage"
@@ -497,7 +497,7 @@ export const Medications = () => {
                 required
                 value={medForm.dosage}
                 onChange={(e) => setMedForm({ ...medForm, dosage: e.target.value })}
-                placeholder=""
+                placeholder="Enter dosage amount and unit"
               />
               <Select
                 label="Form"
@@ -514,7 +514,7 @@ export const Medications = () => {
                 required
                 value={medForm.frequency}
                 onChange={(e) => setMedForm({ ...medForm, frequency: e.target.value })}
-                placeholder=""
+                placeholder="Enter how often taken daily"
               />
             </div>
             <Input
@@ -523,7 +523,7 @@ export const Medications = () => {
               required
               value={medForm.scheduledTimesText}
               onChange={(e) => setMedForm({ ...medForm, scheduledTimesText: e.target.value })}
-              placeholder=""
+              placeholder="Enter times in HH:mm format, comma-separated"
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
@@ -531,14 +531,14 @@ export const Medications = () => {
                 name="timingInstruction"
                 value={medForm.timingInstruction}
                 onChange={(e) => setMedForm({ ...medForm, timingInstruction: e.target.value })}
-                placeholder=""
+                placeholder="Enter meal or timing instruction"
               />
               <Input
                 label="Prescribed By"
                 name="prescribedBy"
                 value={medForm.prescribedBy}
                 onChange={(e) => setMedForm({ ...medForm, prescribedBy: e.target.value })}
-                placeholder=""
+                placeholder="Enter prescribing doctor's name"
               />
             </div>
             <Input
@@ -546,7 +546,7 @@ export const Medications = () => {
               name="notes"
               value={medForm.notes}
               onChange={(e) => setMedForm({ ...medForm, notes: e.target.value })}
-              placeholder=""
+              placeholder="Enter optional clinical notes"
             />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowAddMedModal(false)}>
@@ -695,7 +695,7 @@ export const Medications = () => {
                 required
                 value={recReason}
                 onChange={(e) => setRecReason(e.target.value)}
-                placeholder=""
+                placeholder="Enter reason why dose was not given"
               />
             )}
 
@@ -704,7 +704,7 @@ export const Medications = () => {
               name="notes"
               value={recNotes}
               onChange={(e) => setRecNotes(e.target.value)}
-              placeholder=""
+              placeholder="Enter optional observations or caregiver notes"
             />
 
             {/* 8. Live Browser Camera / File Upload */}

@@ -244,7 +244,7 @@ export const MessagesReports = () => {
 
                   <form onSubmit={handleSendReply} className="flex gap-2 pt-3 border-t border-slate-100">
                     <Input
-                      placeholder=""
+                      placeholder="Write a reply..."
                       value={replyBody}
                       onChange={(e) => setReplyBody(e.target.value)}
                     />
@@ -340,7 +340,7 @@ export const MessagesReports = () => {
             required
             value={newForm.subject}
             onChange={(e) => setNewForm({ ...newForm, subject: e.target.value })}
-            placeholder=""
+            placeholder="Enter conversation subject"
           />
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
@@ -351,7 +351,7 @@ export const MessagesReports = () => {
               rows={3}
               value={newForm.initialMessage}
               onChange={(e) => setNewForm({ ...newForm, initialMessage: e.target.value })}
-              placeholder=""
+              placeholder="Write your message..."
               className="w-full rounded-md border border-slate-300 p-2.5 text-sm focus:border-blue-600 focus:outline-none"
             />
           </div>

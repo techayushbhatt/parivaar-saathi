@@ -237,13 +237,13 @@ export const CareTeam = () => {
             label="Shift Label"
             value={shiftLabel}
             onChange={(e) => setShiftLabel(e.target.value)}
-            placeholder=""
+            placeholder="Enter shift timing or schedule"
           />
           <Input
             label="Assignment Notes"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder=""
+            placeholder="Enter optional caregiving notes"
           />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setShowAssignModal(false)}>
@@ -292,7 +292,7 @@ export const CareTeam = () => {
               required
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder=""
+              placeholder="Enter nurse's email address"
             />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowInviteModal(false)}>

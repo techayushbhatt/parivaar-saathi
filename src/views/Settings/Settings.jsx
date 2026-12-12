@@ -298,6 +298,7 @@ export const Settings = () => {
               required
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="Enter current password"
             />
             <Input
               label="New Password (min 8 chars)"
@@ -305,6 +306,7 @@ export const Settings = () => {
               required
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Enter new password (min. 8 characters)"
             />
             <Button type="submit" variant="secondary">
               Update Password

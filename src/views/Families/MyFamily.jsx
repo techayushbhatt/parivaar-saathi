@@ -237,7 +237,7 @@ export const MyFamily = () => {
               required
               value={form.fullName}
               onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-              placeholder=""
+              placeholder="Enter patient's full name"
             />
             <Input
               label="Relationship"
@@ -245,7 +245,7 @@ export const MyFamily = () => {
               required
               value={form.relationship}
               onChange={(e) => setForm({ ...form, relationship: e.target.value })}
-              placeholder=""
+              placeholder="Enter relationship with patient"
             />
             <Input
               label="Date of Birth"
@@ -282,7 +282,7 @@ export const MyFamily = () => {
               type="tel"
               value={form.contactNumber}
               onChange={(e) => setForm({ ...form, contactNumber: e.target.value })}
-              placeholder=""
+              placeholder="Enter contact number"
             />
           </div>
 
@@ -291,14 +291,14 @@ export const MyFamily = () => {
             name="medicalConditions"
             value={form.medicalConditions}
             onChange={(e) => setForm({ ...form, medicalConditions: e.target.value })}
-            placeholder=""
+            placeholder="Enter medical conditions (comma-separated)"
           />
           <Input
             label="Allergies (comma-separated)"
             name="allergies"
             value={form.allergies}
             onChange={(e) => setForm({ ...form, allergies: e.target.value })}
-            placeholder=""
+            placeholder="Enter known allergies (comma-separated)"
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Input
@@ -306,14 +306,14 @@ export const MyFamily = () => {
               name="primaryDoctorName"
               value={form.primaryDoctorName}
               onChange={(e) => setForm({ ...form, primaryDoctorName: e.target.value })}
-              placeholder=""
+              placeholder="Enter primary doctor's name"
             />
             <Input
               label="Primary Clinic / Hospital"
               name="primaryDoctorClinic"
               value={form.primaryDoctorClinic}
               onChange={(e) => setForm({ ...form, primaryDoctorClinic: e.target.value })}
-              placeholder=""
+              placeholder="Enter clinic or hospital name"
             />
           </div>
 
@@ -370,7 +370,7 @@ export const MyFamily = () => {
               required
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder=""
+              placeholder="Enter patient's email address"
             />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setInviteModalPatient(null)}>

@@ -334,14 +334,14 @@ export const ProofHistory = ({ embedded = false }) => {
             required
             value={auditForm.reason}
             onChange={(e) => setAuditForm({ ...auditForm, reason: e.target.value })}
-            placeholder=""
+            placeholder="Explain why this audit event is being added"
           />
           <Input
             label="Additional Amendment Notes"
             name="correctedNotes"
             value={auditForm.correctedNotes}
             onChange={(e) => setAuditForm({ ...auditForm, correctedNotes: e.target.value })}
-            placeholder=""
+            placeholder="Enter clarifying details"
           />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setAuditModalRecord(null)}>

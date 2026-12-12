@@ -334,7 +334,7 @@ export const CareSchedule = () => {
               required
               value={form.title}
               onChange={(e) => setForm({ ...form, title: e.target.value })}
-              placeholder=""
+              placeholder="Enter care task title"
             />
             <div className="grid grid-cols-2 gap-3">
               <Select
@@ -369,7 +369,7 @@ export const CareSchedule = () => {
               label="Description / Instructions"
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
-              placeholder=""
+              placeholder="Enter instructions for caregiver"
             />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowCreateModal(false)}>Cancel</Button>

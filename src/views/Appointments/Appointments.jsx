@@ -218,14 +218,14 @@ export const Appointments = () => {
                 required
                 value={form.doctorName}
                 onChange={(e) => setForm({ ...form, doctorName: e.target.value })}
-                placeholder=""
+                placeholder="Enter doctor or provider name"
               />
               <Input
                 label="Specialty"
                 name="specialty"
                 value={form.specialty}
                 onChange={(e) => setForm({ ...form, specialty: e.target.value })}
-                placeholder=""
+                placeholder="Enter medical specialty"
               />
               <Input
                 label="Appointment Date"
@@ -258,14 +258,14 @@ export const Appointments = () => {
               name="clinicOrLocation"
               value={form.clinicOrLocation}
               onChange={(e) => setForm({ ...form, clinicOrLocation: e.target.value })}
-              placeholder=""
+              placeholder="Enter clinic address or video link"
             />
             <Input
               label="Notes"
               name="notes"
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder=""
+              placeholder="Enter appointment notes or documents to carry"
             />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowCreateModal(false)}>Cancel</Button>

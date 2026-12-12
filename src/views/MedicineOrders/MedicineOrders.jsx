@@ -222,12 +222,13 @@ export const MedicineOrders = () => {
               required
               value={form.medicineName}
               onChange={(e) => setForm({ ...form, medicineName: e.target.value })}
+              placeholder="Enter medicine name"
             />
             <Input
               label="Dosage"
               value={form.dosage}
               onChange={(e) => setForm({ ...form, dosage: e.target.value })}
-              placeholder=""
+              placeholder="Enter dosage"
             />
             <Input
               label="Current Quantity"
@@ -236,12 +237,13 @@ export const MedicineOrders = () => {
               required
               value={form.currentStock}
               onChange={(e) => setForm({ ...form, currentStock: e.target.value })}
+              placeholder="Enter available quantity"
             />
             <Input
               label="Unit"
               value={form.unit}
               onChange={(e) => setForm({ ...form, unit: e.target.value })}
-              placeholder=""
+              placeholder="Enter unit (tablets, ml, bottles)"
             />
             <Input
               label="Low Stock Alert Threshold"
@@ -250,6 +252,7 @@ export const MedicineOrders = () => {
               required
               value={form.lowStockThreshold}
               onChange={(e) => setForm({ ...form, lowStockThreshold: e.target.value })}
+              placeholder="Enter minimum stock alert level"
             />
             <Input
               label="Expiry Date"
@@ -262,11 +265,13 @@ export const MedicineOrders = () => {
             label="Pharmacy Name"
             value={form.pharmacyName}
             onChange={(e) => setForm({ ...form, pharmacyName: e.target.value })}
+            placeholder="Enter preferred pharmacy name"
           />
           <Input
             label="External Pharmacy Reference URL"
             value={form.externalPharmacyUrl}
             onChange={(e) => setForm({ ...form, externalPharmacyUrl: e.target.value })}
+            placeholder="Enter external pharmacy website URL"
           />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setShowAddModal(false)}>Cancel</Button>

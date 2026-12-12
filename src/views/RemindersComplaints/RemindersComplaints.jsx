@@ -271,7 +271,7 @@ export const RemindersComplaints = () => {
             required
             value={compForm.title}
             onChange={(e) => setCompForm({ ...compForm, title: e.target.value })}
-            placeholder=""
+            placeholder="Enter brief summary of your concern"
           />
           <div className="grid grid-cols-2 gap-3">
             <Select
@@ -302,7 +302,7 @@ export const RemindersComplaints = () => {
               rows={3}
               value={compForm.description}
               onChange={(e) => setCompForm({ ...compForm, description: e.target.value })}
-              placeholder=""
+              placeholder="Describe the issue for your care team..."
               className="w-full rounded-md border border-slate-300 p-2.5 text-sm focus:border-blue-600 focus:outline-none"
             />
           </div>
@@ -333,7 +333,7 @@ export const RemindersComplaints = () => {
             label="Resolution / Review Notes"
             value={resolutionNotes}
             onChange={(e) => setResolutionNotes(e.target.value)}
-            placeholder=""
+            placeholder="Enter action taken or next steps"
           />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setUpdateComp(null)}>Cancel</Button>
