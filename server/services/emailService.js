@@ -58,7 +58,11 @@ export function getLatestTestOtp(email, purpose) {
 }
 
 export function isSmtpConfigured() {
-  return Boolean(env.smtp.host && env.smtp.user && env.smtp.pass);
+  return Boolean(
+    env.brevoApiKey ||
+      env.resendApiKey ||
+      (env.smtp.host && env.smtp.user && env.smtp.pass)
+  );
 }
 
 function getTransporter() {
@@ -69,6 +73,9 @@ function getTransporter() {
     host: env.smtp.host,
     port: env.smtp.port,
     secure: env.smtp.secure,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: env.smtp.user,
       pass: env.smtp.pass,
@@ -185,7 +192,7 @@ export async function sendOtpEmail({ to, otp, purpose, recipientName }) {
 
   if (!isSmtpConfigured()) {
     throw new AppError(
-      'Email OTP delivery is not configured on this server. Add SMTP_USER and SMTP_PASS (such as your Gmail address and 16-character Gmail App Password) to your .env file and restart the backend.',
+      'Email OTP delivery is not configured on this server. Set BREVO_API_KEY (recommended on Render), RESEND_API_KEY, or SMTP_USER/SMTP_PASS in environment variables.',
       503,
       'EMAIL_NOT_CONFIGURED'
     );
@@ -219,6 +226,63 @@ export async function sendOtpEmail({ to, otp, purpose, recipientName }) {
     </div>
   `;
 
+  // 1. Prefer HTTPS Email API (works on Render Free Tier where outbound SMTP ports 465/587 are blocked)
+  if (env.brevoApiKey) {
+    const senderEmail = env.smtp.user || 'no-reply@parivaarsaathi.local';
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': env.brevoApiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: 'Parivaar Saathi', email: senderEmail },
+        to: [{ email, ...(recipientName ? { name: recipientName } : {}) }],
+        subject,
+        htmlContent: html,
+        textContent: text,
+      }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new AppError(
+        `Brevo email API failed (${resp.status}): ${body?.message || 'Check BREVO_API_KEY and verified sender email.'}`,
+        502,
+        'EMAIL_DELIVERY_FAILED'
+      );
+    }
+    return { delivered: true, transport: 'brevo-https', messageId: body?.messageId };
+  }
+
+  if (env.resendApiKey) {
+    const fromAddr = env.smtp.from || 'Parivaar Saathi <onboarding@resend.dev>';
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddr,
+        to: [email],
+        subject,
+        html,
+        text,
+      }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new AppError(
+        `Resend email API failed (${resp.status}): ${body?.message || 'Check RESEND_API_KEY.'}`,
+        502,
+        'EMAIL_DELIVERY_FAILED'
+      );
+    }
+    return { delivered: true, transport: 'resend-https', messageId: body?.id };
+  }
+
+  // 2. Fallback to Nodemailer SMTP (with fast timeout so blocked SMTP ports fail cleanly)
   try {
     const transporter = getTransporter();
     const info = await transporter.sendMail({
@@ -234,8 +298,12 @@ export async function sendOtpEmail({ to, otp, purpose, recipientName }) {
       messageId: info.messageId,
     };
   } catch (err) {
+    const rawMsg = err?.message || 'SMTP error';
+    const isTimeoutOrBlocked = /timeout|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH/i.test(rawMsg);
     throw new AppError(
-      `Failed to send verification email via SMTP (${err.message || 'SMTP error'}). Verify SMTP_HOST, SMTP_USER, and SMTP_PASS in .env.`,
+      isTimeoutOrBlocked
+        ? `SMTP connection to ${env.smtp.host}:${env.smtp.port} timed out (many cloud hosts like Render Free Tier block outbound SMTP ports 465/587). Add BREVO_API_KEY or RESEND_API_KEY for HTTPS email delivery.`
+        : `Failed to send verification email via SMTP (${rawMsg}). Verify SMTP credentials.`,
       502,
       'EMAIL_DELIVERY_FAILED'
     );

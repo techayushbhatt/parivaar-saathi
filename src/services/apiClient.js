@@ -22,7 +22,7 @@ export async function apiRequest(path, options = {}) {
     body,
     headers = {},
     skipAuthRedirect = false,
-    timeoutMs = 15000,
+    timeoutMs = 30000,
     retries = method === 'GET' ? 1 : 0,
   } = options;
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
