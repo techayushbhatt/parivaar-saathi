@@ -9,7 +9,7 @@
     "dev:server": "node --watch server/index.js",
     "start": "node server/index.js",
     "build": "vite build",
-    "build:render": "prisma generate --schema=prisma/schema.postgres.prisma && prisma db push --schema=prisma/schema.postgres.prisma && vite build",
+    "build:render": "prisma generate --schema=prisma/schema.postgres.prisma && prisma db push --schema=prisma/schema.postgres.prisma --accept-data-loss && vite build",
     "preview": "vite preview",
     "db:migrate": "prisma migrate dev",
     "db:generate": "prisma generate",
