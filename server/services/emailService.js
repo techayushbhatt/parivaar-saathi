@@ -228,7 +228,12 @@ export async function sendOtpEmail({ to, otp, purpose, recipientName }) {
 
   // 1. Prefer HTTPS Email API (works on Render Free Tier where outbound SMTP ports 465/587 are blocked)
   if (env.brevoApiKey) {
-    const senderEmail = env.smtp.user || 'no-reply@parivaarsaathi.local';
+    const fromMatch = (env.smtp.from || '').match(/<([^>]+)>/);
+    const senderEmail =
+      env.senderEmail ||
+      env.smtp.user ||
+      (fromMatch ? fromMatch[1].trim() : '') ||
+      'no-reply@parivaarsaathi.local';
     const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {

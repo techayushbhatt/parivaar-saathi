@@ -31,6 +31,7 @@ export const env = {
   emailVerifyMx: isTest ? false : process.env.EMAIL_VERIFY_MX !== 'false',
   brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
   resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  senderEmail: (process.env.SENDER_EMAIL || '').trim(),
   smtp: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
     port: Number(process.env.SMTP_PORT || 587),

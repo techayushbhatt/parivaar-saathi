@@ -33,7 +33,5 @@ services:
         value: "true"
       - key: BREVO_API_KEY
         sync: false
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_FROM
+      - key: SENDER_EMAIL
         sync: false
