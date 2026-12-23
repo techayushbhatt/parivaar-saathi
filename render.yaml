@@ -17,3 +17,23 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
+      - key: CARE_TIMEZONE
+        value: Asia/Kolkata
+      - key: EARLY_RECORDING_WINDOW_MINUTES
+        value: "10"
+      - key: DEFAULT_SCHEDULE_HORIZON_DAYS
+        value: "14"
+      - key: REMINDER_INTERVAL_MINUTES
+        value: "5"
+      - key: REMINDER_ESCALATION_THRESHOLD
+        value: "3"
+      - key: REMINDER_MAX_ALERTS
+        value: "6"
+      - key: EMAIL_VERIFY_MX
+        value: "true"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_FROM
+        sync: false
