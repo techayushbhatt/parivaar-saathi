@@ -1,11 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Upload, RotateCcw, X, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, RotateCcw, X, CheckCircle2, ShieldAlert, AlertTriangle } from 'lucide-react';
 import Button from '../ui/Button.jsx';
+import Input from '../ui/Input.jsx';
 
-const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
-
-export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
+/**
+ * Camera-only supporting documentation capture component.
+ * File upload / gallery selection are intentionally excluded so supporting photographs
+ * come strictly from live camera capture, with an explicit audited exception path when
+ * camera permissions or hardware are unavailable.
+ * Photographs provide documentation only and never verify ingestion or swallowing.
+ */
+export const CameraCapture = ({
+  file,
+  onFileChange,
+  cameraException = false,
+  cameraExceptionReason = '',
+  onCameraExceptionChange,
+  resetKey = '',
+  disabled = false,
+}) => {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
@@ -15,19 +28,9 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
   const [cameraError, setCameraError] = useState('');
   const [permissionHelp, setPermissionHelp] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
 
-  // Manage preview URL lifecycle cleanly
-  useEffect(() => {
-    if (!file) {
-      setPreviewUrl('');
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-
-  const stopStream = () => {
+  const stopStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
         try {
@@ -41,14 +44,36 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-  };
+  }, []);
 
-  // Stop camera stream on unmount or disabled state
+  // Manage preview URL lifecycle cleanly
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl('');
+      setConfirmed(false);
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  // Stop camera stream on unmount
   useEffect(() => {
     return () => {
       stopStream();
     };
-  }, []);
+  }, [stopStream]);
+
+  // Stop active camera and clear stale capture whenever parent resets context (patient/med/schedule/outcome)
+  useEffect(() => {
+    stopStream();
+    setCameraOpen(false);
+    setVideoReady(false);
+    setCameraError('');
+    setPermissionHelp('');
+    setConfirmed(false);
+  }, [resetKey, stopStream]);
 
   useEffect(() => {
     if (cameraOpen && videoRef.current && streamRef.current) {
@@ -65,14 +90,16 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
         'Camera access requires a secure browser context (HTTPS or http://localhost).'
       );
       setPermissionHelp(
-        'Open the app via http://localhost:3000 or HTTPS, or upload a photo file instead.'
+        'Open the app via http://localhost or HTTPS, or use the audited exception workflow below if live camera hardware cannot be accessed.'
       );
       return;
     }
 
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       setCameraError('Your browser does not support live camera capture (getUserMedia API).');
-      setPermissionHelp('Use the "Upload Photo File" option below instead.');
+      setPermissionHelp(
+        'Use a supported modern browser or document the unavailability using the audited exception workflow below.'
+      );
       return;
     }
 
@@ -87,23 +114,30 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
+      if (onCameraExceptionChange) {
+        onCameraExceptionChange(false, '');
+      }
     } catch (err) {
       stopStream();
       setCameraOpen(false);
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         setCameraError('Camera permission was denied.');
         setPermissionHelp(
-          'To enable camera access: click the camera/lock icon in your browser address bar, allow Camera for this site, and try again — or upload an image file below.'
+          'Click the camera/lock icon in your browser address bar, allow Camera for this site, and try again — or record an audited camera unavailability exception below.'
         );
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
         setCameraError('No camera device was detected on this device.');
-        setPermissionHelp('Connect a webcam or use the "Upload Photo File" option below.');
+        setPermissionHelp(
+          'Connect a camera and retry, or record an audited camera unavailability exception below.'
+        );
       } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
         setCameraError('Camera is currently in use by another application.');
         setPermissionHelp('Close other apps using the camera and click Open Camera again.');
       } else {
         setCameraError(`Unable to access camera: ${err.message || 'Unknown hardware error'}`);
-        setPermissionHelp('You can retry or choose an existing image file instead.');
+        setPermissionHelp(
+          'You can retry Open Camera or record an audited camera unavailability exception below.'
+        );
       }
     } finally {
       setCameraStarting(false);
@@ -135,10 +169,11 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
           setCameraError('Failed to capture image from camera stream.');
           return;
         }
-        const capturedFile = new File([blob], `medication-doc-${Date.now()}.jpg`, {
+        const capturedFile = new File([blob], `medication-cam-${Date.now()}.jpg`, {
           type: 'image/jpeg',
         });
         onFileChange(capturedFile);
+        setConfirmed(false);
         handleCloseCamera();
       },
       'image/jpeg',
@@ -146,34 +181,15 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
     );
   };
 
-  const handleFileSelect = (e) => {
-    setCameraError('');
-    setPermissionHelp('');
-    const selected = e.target.files?.[0];
-    if (!selected) return;
-
-    if (selected.size === 0) {
-      setCameraError('The selected file is empty (0 bytes). Please choose a valid photo.');
-      e.target.value = '';
-      return;
-    }
-    if (!ALLOWED_TYPES.includes(selected.type)) {
-      setCameraError('Unsupported file type. Please choose a JPEG, PNG, or WebP image.');
-      e.target.value = '';
-      return;
-    }
-    if (selected.size > MAX_FILE_BYTES) {
-      setCameraError('Image exceeds the 5 MB size limit. Please choose a smaller photo.');
-      e.target.value = '';
-      return;
-    }
-
-    handleCloseCamera();
-    onFileChange(selected);
+  const handleRetake = () => {
+    onFileChange(null);
+    setConfirmed(false);
+    handleOpenCamera();
   };
 
   const handleRemoveFile = () => {
     onFileChange(null);
+    setConfirmed(false);
     setCameraError('');
   };
 
@@ -182,10 +198,10 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-            Optional Supporting Photograph
+            Live Camera Supporting Photograph (Optional)
           </p>
           <p className="text-[11px] text-slate-500">
-            Supporting documentation only (JPEG/PNG/WebP, max 5 MB). Does not verify ingestion.
+            Camera capture only (no gallery uploads). Supporting documentation only — never verifies ingestion.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -198,21 +214,9 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
               disabled={disabled || cameraStarting}
               onClick={handleOpenCamera}
             >
-              {cameraStarting ? 'Starting Camera...' : 'Open Camera'}
+              {cameraStarting ? 'Starting Camera...' : file ? 'Retake with Camera' : 'Open Camera'}
             </Button>
           )}
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer shadow-sm">
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload Photo File</span>
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={handleFileSelect}
-              disabled={disabled}
-              className="sr-only"
-              data-testid="photo-file-input"
-            />
-          </label>
         </div>
       </div>
 
@@ -237,7 +241,7 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
             onCanPlay={() => setVideoReady(true)}
             className="w-full max-h-64 rounded object-cover bg-black"
           />
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Button type="button" variant="secondary" size="sm" icon={X} onClick={handleCloseCamera}>
               Cancel Camera
             </Button>
@@ -249,37 +253,83 @@ export const CameraCapture = ({ file, onFileChange, disabled = false }) => {
               disabled={!videoReady}
               onClick={handleCapture}
             >
-              {videoReady ? 'Capture Photo' : 'Preparing Camera...'}
+              Capture Photo
             </Button>
           </div>
         </div>
       )}
 
-      {file && previewUrl && !cameraOpen && (
+      {previewUrl && file && (
         <div className="rounded-md border border-emerald-200 bg-white p-3 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700">
-              <CheckCircle2 className="w-4 h-4" />
-              Photo ready: {file.name} ({Math.round(file.size / 1024)} KB)
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              {confirmed ? 'Confirmed photo ready:' : 'Captured preview:'} {file.name} (
+              {Math.max(1, Math.round(file.size / 1024))} KB)
             </span>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="ghost" size="sm" icon={RotateCcw} onClick={handleOpenCamera}>
+            <div className="flex flex-wrap items-center gap-2">
+              {!confirmed && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="success"
+                  onClick={() => setConfirmed(true)}
+                >
+                  Confirm Photo
+                </Button>
+              )}
+              <Button type="button" size="sm" variant="secondary" icon={RotateCcw} onClick={handleRetake}>
                 Retake
               </Button>
-              <Button type="button" variant="ghost" size="sm" icon={X} onClick={handleRemoveFile}>
+              <button
+                type="button"
+                onClick={handleRemoveFile}
+                className="text-rose-600 hover:underline font-medium"
+              >
                 Remove
-              </Button>
+              </button>
             </div>
           </div>
           <img
             src={previewUrl}
             alt="Captured supporting documentation preview"
-            className="max-h-48 rounded border border-slate-200 object-contain"
+            className="max-h-48 w-full object-contain rounded border border-slate-200 bg-slate-50"
           />
-          <p className="text-[11px] text-slate-500 flex items-center gap-1">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-            Supporting documentation only — does not prove ingestion or swallowing.
-          </p>
+        </div>
+      )}
+
+      {/* Explicit audited exception workflow when live camera cannot be captured */}
+      {!file && onCameraExceptionChange && (
+        <div className="pt-2 border-t border-slate-200/80 space-y-2">
+          <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cameraException}
+              disabled={disabled}
+              onChange={(e) => onCameraExceptionChange(e.target.checked, cameraExceptionReason)}
+              className="mt-0.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+            />
+            <span>
+              <strong>Audited Exception:</strong> Supporting camera photo could not be captured
+              (permission denied, camera unavailable, or clinical privacy).
+            </span>
+          </label>
+          {cameraException && (
+            <div className="pl-5 space-y-1">
+              <Input
+                label="Camera Unavailability Reason (Audited)"
+                name="cameraExceptionReason"
+                required
+                value={cameraExceptionReason}
+                onChange={(e) => onCameraExceptionChange(true, e.target.value)}
+                placeholder="Explain why live camera photograph could not be captured"
+              />
+              <p className="text-[11px] text-amber-700 flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                This exception will be permanently recorded in the audit trail.
+              </p>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -3,6 +3,8 @@ import request from 'supertest';
 import prisma from '../server/db/prisma.js';
 import { createApp } from '../server/app.js';
 import { seedDatabase } from '../prisma/seed.js';
+import { getLatestTestOtp, validateDeliverableEmail } from '../server/services/emailService.js';
+import { getCurrentTimeString, getTodayDateString } from '../server/utils/dates.js';
 
 const app = createApp();
 let seeded;
@@ -52,17 +54,66 @@ describe('Parivaar Saathi Backend API & RBAC', () => {
       expect(patientRes.status).toBe(403);
     });
 
-    it('allows family member registration with HTTP-only session cookie, login, and logout invalidation', async () => {
+    it('blocks registration without OTP and rejects disposable or undeliverable email domains', async () => {
+      const noOtpRes = await request(app).post('/api/auth/register').send({
+        name: 'No Otp User',
+        email: 'nootp@example.com',
+        password: 'Password@123',
+      });
+      expect(noOtpRes.status).toBe(400);
+
+      const disposableRes = await request(app).post('/api/auth/send-otp').send({
+        email: 'throwaway@mailinator.com',
+        purpose: 'REGISTER',
+      });
+      expect(disposableRes.status).toBe(400);
+      expect(disposableRes.body.error.message).toMatch(/disposable/i);
+
+      await expect(
+        validateDeliverableEmail('fake@nonexistentdomain99999123.invalid', { checkMx: true })
+      ).rejects.toThrow(/real deliverable email domain/i);
+    });
+
+    it('allows family member registration after real email OTP verification, login, logout, and OTP password reset', async () => {
       const agent = request.agent(app);
+
+      const sendOtpRes = await agent.post('/api/auth/send-otp').send({
+        email: 'kavita.joshi@example.com',
+        purpose: 'REGISTER',
+        name: 'Kavita Joshi',
+      });
+      expect(sendOtpRes.status).toBe(200);
+      const sentEntry = getLatestTestOtp('kavita.joshi@example.com', 'REGISTER');
+      expect(sentEntry?.otp).toMatch(/^\d{6}$/);
+
+      // Wrong OTP is rejected
+      const wrongOtpRes = await agent.post('/api/auth/verify-otp').send({
+        email: 'kavita.joshi@example.com',
+        otp: '000000',
+        purpose: 'REGISTER',
+      });
+      expect(wrongOtpRes.status).toBe(400);
+
+      // Verify OTP succeeds
+      const verifyOtpRes = await agent.post('/api/auth/verify-otp').send({
+        email: 'kavita.joshi@example.com',
+        otp: sentEntry.otp,
+        purpose: 'REGISTER',
+      });
+      expect(verifyOtpRes.status).toBe(200);
+      expect(verifyOtpRes.body.data.verified).toBe(true);
+
       const regRes = await agent.post('/api/auth/register').send({
         name: 'Kavita Joshi',
         email: 'kavita.joshi@example.com',
+        otp: sentEntry.otp,
         password: 'Password@123',
         phone: '+91 98111 22334',
         familyName: 'Joshi Family Care',
       });
       expect(regRes.status).toBe(201);
       expect(regRes.body.data.user.role).toBe('FAMILY_MEMBER');
+      expect(regRes.body.data.user.emailVerified).toBe(true);
       expect(regRes.body.data.user.passwordHash).toBeUndefined();
       const setCookie = regRes.headers['set-cookie']?.join(';') || '';
       expect(setCookie).toContain('HttpOnly');
@@ -70,6 +121,39 @@ describe('Parivaar Saathi Backend API & RBAC', () => {
       const meRes = await agent.get('/api/users/me');
       expect(meRes.status).toBe(200);
       expect(meRes.body.data.user.email).toBe('kavita.joshi@example.com');
+
+      // Forgot-password OTP reset
+      const resetSendRes = await request(app).post('/api/auth/send-otp').send({
+        email: 'kavita.joshi@example.com',
+        purpose: 'RESET_PASSWORD',
+      });
+      expect(resetSendRes.status).toBe(200);
+      const resetEntry = getLatestTestOtp('kavita.joshi@example.com', 'RESET_PASSWORD');
+      expect(resetEntry?.otp).toMatch(/^\d{6}$/);
+
+      const resetDoneRes = await request(app).post('/api/auth/forgot-password/reset').send({
+        email: 'kavita.joshi@example.com',
+        otp: resetEntry.otp,
+        newPassword: 'ResetPass@456',
+      });
+      expect(resetDoneRes.status).toBe(200);
+
+      // Existing session invalidated after reset
+      const afterResetMe = await agent.get('/api/users/me');
+      expect(afterResetMe.status).toBe(401);
+
+      // Old password rejected, new password accepted
+      const oldLogin = await agent.post('/api/auth/login').send({
+        email: 'kavita.joshi@example.com',
+        password: 'Password@123',
+      });
+      expect(oldLogin.status).toBe(401);
+
+      const newLogin = await agent.post('/api/auth/login').send({
+        email: 'kavita.joshi@example.com',
+        password: 'ResetPass@456',
+      });
+      expect(newLogin.status).toBe(200);
 
       const logoutRes = await agent.post('/api/auth/logout');
       expect(logoutRes.status).toBe(200);
@@ -160,8 +244,11 @@ describe('Parivaar Saathi Backend API & RBAC', () => {
     let recordedWithPhotoId;
     let attachmentId;
 
-    it('allows Family Member Priya to prescribe medication and auto-create schedules', async () => {
+    it('allows Family Member Priya to prescribe medication and auto-create rolling schedules', async () => {
       const { agent } = await loginAs('priya.family@parivaarsaathi.demo', 'Family@1234');
+      const nowTimeIst = getCurrentTimeString(new Date(), 'Asia/Kolkata');
+      const todayIst = getTodayDateString(new Date(), 'Asia/Kolkata');
+
       const res = await agent
         .post(`/api/patients/${seeded.patients.rameshPatient.id}/medications`)
         .send({
@@ -169,16 +256,46 @@ describe('Parivaar Saathi Backend API & RBAC', () => {
           dosage: '10 mg',
           form: 'Tablet',
           frequency: 'Once Daily',
-          scheduledTimes: ['21:00'],
+          scheduledTimes: [nowTimeIst],
           timingInstruction: 'After Dinner',
           prescribedBy: 'Dr. K. S. Murthy',
+          startDate: todayIst,
+          scheduleHorizonDays: 7,
         });
 
       expect(res.status).toBe(201);
       createdMedId = res.body.data.medication.id;
-      expect(res.body.data.schedules.length).toBeGreaterThanOrEqual(2);
+      expect(res.body.data.schedules.length).toBeGreaterThanOrEqual(7);
       firstScheduleId = res.body.data.schedules[0].id;
       secondScheduleId = res.body.data.schedules[1].id;
+
+      // Creating a second past-eligible slot on today for NOT_GIVEN test
+      const pastSlot = await prisma.medicationSchedule.create({
+        data: {
+          medicationId: createdMedId,
+          patientId: seeded.patients.rameshPatient.id,
+          familyId: seeded.families.sharmaFamily.id,
+          scheduledDate: todayIst,
+          scheduledTime: '00:01',
+          scheduledAtUtc: new Date(Date.now() - 2 * 60 * 60 * 1000),
+          careTimezone: 'Asia/Kolkata',
+          label: 'Night Dose',
+          status: 'PENDING',
+        },
+      });
+      // Future dose (tomorrow) must be rejected before early window
+      const futureSlotRes = await loginAs('anita.nurse@parivaarsaathi.demo', 'Nurse@1234').then(
+        ({ agent: nAgent }) =>
+          nAgent.post('/api/medication-records').send({
+            scheduleId: secondScheduleId,
+            medicationId: createdMedId,
+            patientId: seeded.patients.rameshPatient.id,
+            administrationStatus: 'GIVEN',
+          })
+      );
+      expect(futureSlotRes.status).toBe(400);
+      expect(futureSlotRes.body.error.code).toBe('DOSE_NOT_YET_ELIGIBLE');
+      secondScheduleId = pastSlot.id;
     });
 
     it('requires a reason when Nurse marks a dose as Not Given', async () => {
@@ -350,6 +467,124 @@ describe('Parivaar Saathi Backend API & RBAC', () => {
 
       const unauthorizedRead = await meeraAgent.get(`/api/messages?conversationId=${convId}`);
       expect(unauthorizedRead.status).toBe(403);
+    });
+  });
+
+  describe('Vitals, Auto-Inventory Deduction, Co-Caregivers & Account Deactivation', () => {
+    it('auto-deducts linked medicine inventory on GIVEN dose and records vitals with RBAC', async () => {
+      const { agent: priyaAgent } = await loginAs('priya.family@parivaarsaathi.demo', 'Family@1234');
+      const { agent: nurseAgent } = await loginAs('anita.nurse@parivaarsaathi.demo', 'Nurse@1234');
+      const { agent: rameshAgent } = await loginAs('ramesh.patient@parivaarsaathi.demo', 'Patient@1234');
+
+      // Check initial Metformin stock (6 tablets in seed)
+      const invBefore = await priyaAgent.get('/api/inventory');
+      const metBefore = invBefore.body.data.items.find(
+        (i) => i.medicineName === 'Metformin Hydrochloride'
+      );
+      expect(metBefore.currentStock).toBe(6);
+
+      // Explicitly link medication to inventory item and create an eligible schedule slot
+      await priyaAgent.patch(`/api/medications/${metBefore.medicationId}`).send({
+        inventoryItemId: metBefore.id,
+        inventoryQuantityPerDose: 1,
+      });
+
+      const eligibleSched = await prisma.medicationSchedule.create({
+        data: {
+          medicationId: metBefore.medicationId,
+          patientId: seeded.patients.rameshPatient.id,
+          familyId: seeded.families.sharmaFamily.id,
+          scheduledDate: getTodayDateString(new Date(), 'Asia/Kolkata'),
+          scheduledTime: '00:05',
+          scheduledAtUtc: new Date(Date.now() - 60 * 60 * 1000),
+          careTimezone: 'Asia/Kolkata',
+          label: 'Morning Dose',
+          status: 'PENDING',
+        },
+      });
+
+      // Nurse records eligible GIVEN dose -> auto-decrements stock to 5
+      const recRes = await nurseAgent.post('/api/medication-records').send({
+        scheduleId: eligibleSched.id,
+        medicationId: metBefore.medicationId,
+        patientId: seeded.patients.rameshPatient.id,
+        administrationStatus: 'GIVEN',
+        notes: 'Auto-deduct stock test',
+      });
+      expect(recRes.status).toBe(201);
+
+      const invAfter = await priyaAgent.get('/api/inventory');
+      const metAfter = invAfter.body.data.items.find(
+        (i) => i.medicineName === 'Metformin Hydrochloride'
+      );
+      expect(metAfter.currentStock).toBe(5);
+      expect(metAfter.transactions.some((t) => t.type === 'DEDUCTION')).toBe(true);
+
+      // Vitals: Nurse logs BP & Sugar; Patient reads own vitals; Patient blocked from POST
+      const vitalRes = await nurseAgent.post('/api/vitals').send({
+        patientId: seeded.patients.rameshPatient.id,
+        systolicBp: 124,
+        diastolicBp: 80,
+        bloodSugar: 112,
+        pulseRate: 74,
+        spo2: 98,
+        notes: 'Stable morning vitals',
+      });
+      expect(vitalRes.status).toBe(201);
+
+      const patientVitals = await rameshAgent.get(
+        `/api/vitals?patientId=${seeded.patients.rameshPatient.id}`
+      );
+      expect(patientVitals.status).toBe(200);
+      expect(patientVitals.body.data.vitals.length).toBeGreaterThanOrEqual(1);
+
+      const patientPostBlocked = await rameshAgent.post('/api/vitals').send({
+        patientId: seeded.patients.rameshPatient.id,
+        pulseRate: 72,
+      });
+      expect(patientPostBlocked.status).toBe(403);
+    });
+
+    it('supports co-caregiver invitation acceptance and soft account deactivation', async () => {
+      const { agent: priyaAgent } = await loginAs('priya.family@parivaarsaathi.demo', 'Family@1234');
+
+      // Invite co-caregiver
+      const invRes = await priyaAgent.post('/api/auth/invitations').send({
+        email: 'rohan.cocare@example.com',
+        role: 'FAMILY_MEMBER',
+      });
+      expect(invRes.status).toBe(201);
+      const code = invRes.body.data.invitation.code;
+
+      const coAgent = request.agent(app);
+      const acceptRes = await coAgent.post('/api/auth/accept-invite').send({
+        code,
+        name: 'Rohan Sharma',
+        password: 'Password@123',
+        phone: '+91 98765 99999',
+      });
+      expect(acceptRes.status).toBe(201);
+      expect(acceptRes.body.data.user.role).toBe('FAMILY_MEMBER');
+
+      // Co-caregiver can access shared family patients
+      const patRes = await coAgent.get(`/api/patients/${seeded.patients.rameshPatient.id}`);
+      expect(patRes.status).toBe(200);
+
+      // Co-caregiver deactivates own account
+      const deactRes = await coAgent.post('/api/users/me/deactivate').send({
+        currentPassword: 'Password@123',
+      });
+      expect(deactRes.status).toBe(200);
+
+      // Subsequent /users/me fails (401) and login fails (403)
+      const meAfter = await coAgent.get('/api/users/me');
+      expect(meAfter.status).toBe(401);
+
+      const loginAfter = await request(app).post('/api/auth/login').send({
+        email: 'rohan.cocare@example.com',
+        password: 'Password@123',
+      });
+      expect(loginAfter.status).toBe(403);
     });
   });
 });

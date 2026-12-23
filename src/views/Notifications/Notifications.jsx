@@ -7,9 +7,10 @@ import Button from '../../components/ui/Button.jsx';
 import Badge from '../../components/ui/Badge.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 export const Notifications = () => {
-  const { addToast, refreshUnreadCount } = useApp();
+  const { addToast, refreshUnreadCount, syncVersion, careTimezone } = useApp();
   const [notifications, setNotifications] = useState([]);
   const [filterUnread, setFilterUnread] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -28,7 +29,7 @@ export const Notifications = () => {
 
   useEffect(() => {
     loadNotifications();
-  }, [loadNotifications]);
+  }, [loadNotifications, syncVersion]);
 
   const handleMarkRead = async (id) => {
     try {
@@ -89,7 +90,7 @@ export const Notifications = () => {
                   </div>
                   <p className="text-slate-700">{n.message}</p>
                   <div className="text-[11px] text-slate-400">
-                    {new Date(n.createdAt).toLocaleString()}
+                    {formatCareDateTime(n.createdAt, careTimezone)}
                   </div>
                 </div>
                 {!n.isRead && (

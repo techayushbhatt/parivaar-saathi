@@ -55,12 +55,32 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await page.locator('form').getByRole('button', { name: 'Sign In', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('Invalid email or password');
 
-    // Family registration
+    // Family registration with Email OTP verification
     await page.getByRole('button', { name: 'Family Register' }).click();
+
+    // Reject disposable email domain cleanly
+    await page.locator('input[name="email"]').fill('tempuser@mailinator.com');
+    await page.getByRole('button', { name: 'Send OTP' }).click();
+    await expect(page.getByRole('alert')).toContainText(/disposable/i);
+
+    // Register with valid email + OTP
     await page.locator('input[name="name"]').fill('Arjun Rao');
     await page.locator('input[name="phone"]').fill('+91 98000 11223');
     await page.locator('input[name="familyName"]').fill('Rao Family Circle');
     await page.locator('input[name="email"]').fill('arjun.e2e@example.com');
+    await page.getByRole('button', { name: 'Send OTP' }).click();
+    await expect(page.getByRole('status')).toContainText('arjun.e2e@example.com');
+
+    const regOtpRes = await page.request.get(
+      '/api/auth/test-latest-otp?email=arjun.e2e@example.com&purpose=REGISTER'
+    );
+    expect(regOtpRes.ok()).toBeTruthy();
+    const { data: regOtpData } = await regOtpRes.json();
+
+    await page.locator('input[name="otp"]').fill(regOtpData.otp);
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+    await expect(page.getByRole('status')).toContainText(/verified/i);
+
     await page.locator('input[name="password"]').fill('Password@123');
     await page.getByRole('button', { name: 'Create Family Account' }).click();
     await expect(page).toHaveURL('/');
@@ -71,6 +91,31 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await expect(page.getByText('Family Healthcare Dashboard')).toBeVisible();
 
     // Logout clears session
+    await page.getByRole('button', { name: 'Logout' }).first().click();
+    await expect(page).toHaveURL(/\/login/);
+
+    // Forgot Password via Email OTP
+    await page.getByRole('button', { name: 'Forgot password?' }).click();
+    await page.locator('input[name="email"]').fill('arjun.e2e@example.com');
+    await page.getByRole('button', { name: 'Send OTP' }).click();
+    await expect(page.getByRole('status')).toContainText('arjun.e2e@example.com');
+
+    const resetOtpRes = await page.request.get(
+      '/api/auth/test-latest-otp?email=arjun.e2e@example.com&purpose=RESET_PASSWORD'
+    );
+    expect(resetOtpRes.ok()).toBeTruthy();
+    const { data: resetOtpData } = await resetOtpRes.json();
+
+    await page.locator('input[name="otp"]').fill(resetOtpData.otp);
+    await page.locator('input[name="newPassword"]').fill('NewPass@1234');
+    await page.getByRole('button', { name: 'Reset Password' }).click();
+    await expect(page.getByRole('status')).toContainText(/reset successfully/i);
+
+    // Sign in with new password
+    await page.locator('input[name="email"]').fill('arjun.e2e@example.com');
+    await page.locator('input[name="password"]').fill('NewPass@1234');
+    await page.locator('form').getByRole('button', { name: 'Sign In', exact: true }).click();
+    await expect(page).toHaveURL('/');
     await page.getByRole('button', { name: 'Logout' }).first().click();
     await expect(page).toHaveURL(/\/login/);
   });
@@ -87,6 +132,8 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await page.locator('input[name="fullName"]').fill('Kiran Sharma');
     await page.locator('input[name="relationship"]').fill('Uncle');
     await page.locator('input[name="dateOfBirth"]').fill('1952-03-10');
+    await page.locator('select[name="gender"]').selectOption('Male');
+    await page.locator('select[name="bloodGroup"]').selectOption('O+');
     await page.locator('input[name="contactNumber"]').fill('+91 98765 55443');
     await page.locator('input[name="medicalConditions"]').fill('Hypertension');
     await page.getByRole('button', { name: 'Save Family Member' }).click();
@@ -96,7 +143,7 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Kiran Sharma' })).toBeVisible();
 
-    // Add Prescribed Medication for Kiran Sharma
+    // Add Prescribed Medication for Kiran Sharma at 00:01 (immediately open for nurse recording in E2E)
     await page.getByRole('link', { name: 'Medications', exact: true }).click();
     await page.getByRole('button', { name: 'Add Prescribed Medication' }).click();
     const medModal = page.locator('.fixed.inset-0.z-50');
@@ -104,17 +151,33 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await medModal.locator('input[name="name"]').fill('Glimepiride');
     await medModal.locator('input[name="dosage"]').fill('2 mg');
     await medModal.locator('input[name="frequency"]').fill('Once Daily');
-    await medModal.locator('input[name="scheduledTimesText"]').fill('08:00');
+    await medModal.locator('input[name="scheduledTimesText"]').fill('00:01');
     await medModal.getByRole('button', { name: 'Create Medication' }).click();
     await expect(page.getByText('Glimepiride — 2 mg')).toBeVisible();
 
-    // Schedule Appointment
+    // Schedule Appointment & Reschedule it
     await page.getByRole('link', { name: 'Appointments' }).click();
     await page.getByRole('button', { name: 'Schedule Appointment' }).click();
     const apptModal = page.locator('.fixed.inset-0.z-50');
     await apptModal.locator('input[name="doctorName"]').fill('Dr. R. Mehta');
     await apptModal.getByRole('button', { name: 'Save Appointment' }).click();
     await expect(page.getByText('Dr. R. Mehta')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Reschedule / Edit' }).first().click();
+    const reschedModal = page.locator('.fixed.inset-0.z-50');
+    await reschedModal.getByRole('button', { name: 'Save Reschedule' }).click();
+    await expect(page.locator('span', { hasText: 'RESCHEDULED' }).first()).toBeVisible();
+
+    // Open Patient Profile -> Vitals & Reports
+    await page.getByRole('link', { name: 'My Family' }).click();
+    await page.getByRole('button', { name: 'Open 7-Tab Profile' }).first().click();
+    await page.getByRole('button', { name: 'Vitals' }).click();
+    await page.getByRole('button', { name: 'Log Vitals' }).click();
+    const vitalModal = page.locator('.fixed.inset-0.z-50');
+    await vitalModal.locator('input[type="number"]').first().fill('122');
+    await vitalModal.locator('input[type="number"]').nth(1).fill('80');
+    await vitalModal.getByRole('button', { name: 'Save Vitals' }).click();
+    await expect(page.getByText('BP: 122/80 mmHg')).toBeVisible();
 
     // Submit Complaint
     await page.getByRole('link', { name: 'Reminders & Complaints' }).click();
@@ -143,20 +206,26 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
 
     // My Families shows Sharma Family, not Nair Family
     await page.getByRole('link', { name: 'My Families' }).click();
-    await expect(page.getByText('Sharma Family Circle')).toBeVisible();
-    await expect(page.getByText('Nair Family Circle')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Sharma Family Circle' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Nair Family Circle' })).toHaveCount(0);
 
-    // Medications: Record Given with live CameraCapture
+    // Medications: Verify camera-only (no file upload), explicit Given/Not Given, and Record Given with live CameraCapture
     await page.getByRole('link', { name: 'Medications', exact: true }).click();
     await page.getByRole('button', { name: 'Record Medication Outcome' }).click();
 
     const modal = page.locator('.fixed.inset-0.z-50');
+    // Confirm Upload Photo File input was completely removed
+    await expect(modal.locator('input[type="file"]')).toHaveCount(0);
     await modal.locator('select').nth(1).selectOption({ label: 'Kiran Sharma' });
-    // Select first pending schedule for Kiran (Glimepiride)
+    // Select first eligible pending schedule for Kiran (Glimepiride)
     const schedOptions = await modal.locator('select').nth(2).locator('option').allTextContents();
     const glimIdx = schedOptions.findIndex((t) => t.includes('Glimepiride'));
     expect(glimIdx).toBeGreaterThan(0);
     await modal.locator('select').nth(2).selectOption({ index: glimIdx });
+
+    // Explicit Given selection required (submit disabled until outcome chosen)
+    await expect(modal.getByRole('button', { name: 'Review & Submit Record' })).toBeDisabled();
+    await modal.getByRole('button', { name: 'Given', exact: true }).click();
 
     // Open Camera, wait for video stream ready, capture photo
     await modal.getByRole('button', { name: 'Open Camera' }).click();
@@ -164,9 +233,12 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     const captureBtn = modal.getByRole('button', { name: 'Capture Photo' });
     await expect(captureBtn).toBeEnabled();
     await captureBtn.click();
-    await expect(modal.getByText(/Photo ready:/)).toBeVisible();
+    await expect(modal.getByText(/Captured preview:/)).toBeVisible();
+    await modal.getByRole('button', { name: 'Confirm Photo' }).click();
+    await expect(modal.getByText(/Confirmed photo ready:/)).toBeVisible();
 
-    await modal.getByRole('button', { name: /Submit Medication Record/ }).click();
+    await modal.getByRole('button', { name: 'Review & Submit Record' }).click();
+    await page.getByRole('button', { name: /Confirm & Save as Given/ }).click();
     await expect(page.getByText('Medication administration record saved')).toBeVisible();
 
     // Record another dose as Not Given (verify mandatory reason)
@@ -174,13 +246,19 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     const modal2 = page.locator('.fixed.inset-0.z-50');
     await modal2.locator('select').nth(1).selectOption({ label: 'Ramesh Sharma' });
     const rameshSchedOpts = await modal2.locator('select').nth(2).locator('option').allTextContents();
-    if (rameshSchedOpts.length > 1) {
-      await modal2.locator('select').nth(2).selectOption({ index: 1 });
+    const rameshEligibleIdx = rameshSchedOpts.findIndex(
+      (txt, idx) => idx > 0 && !txt.includes('UPCOMING')
+    );
+    if (rameshEligibleIdx > 0) {
+      await modal2.locator('select').nth(2).selectOption({ index: rameshEligibleIdx });
+      await modal2.getByRole('button', { name: 'Not Given', exact: true }).click();
+      await modal2.locator('input[name="reasonIfNotGiven"]').fill('Patient fasting for morning glucose test');
+      await modal2.getByRole('button', { name: 'Review & Submit Record' }).click();
+      await page.getByRole('button', { name: /Confirm & Save as Not Given/ }).click();
+      await expect(page.getByText('Medication administration record saved')).toBeVisible();
+    } else {
+      await modal2.getByRole('button', { name: 'Cancel' }).click();
     }
-    await modal2.getByRole('button', { name: 'Not Given', exact: true }).click();
-    await modal2.locator('input[name="reasonIfNotGiven"]').fill('Patient fasting for morning glucose test');
-    await modal2.getByRole('button', { name: /Submit Medication Record/ }).click();
-    await expect(page.getByText('Medication administration record saved')).toBeVisible();
 
     // Proof History shows Photo Captured & Audit Correction preserves original record
     await page.getByRole('link', { name: 'Proof History' }).click();
@@ -202,9 +280,10 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await page.getByRole('link', { name: 'Activity History' }).click();
     await expect(page.getByText('Broader caregiving activity timeline')).toBeVisible();
 
-    // Care Schedule list + calendar toggle + complete task
+    // Care Schedule list + agenda + genuine calendar grid toggle
     await page.getByRole('link', { name: 'Care Schedule' }).click();
-    await page.getByRole('button', { name: 'Calendar View' }).click();
+    await page.getByRole('button', { name: 'Agenda View' }).click();
+    await page.getByRole('button', { name: 'Calendar Grid' }).click();
     await page.getByRole('button', { name: 'List View' }).click();
 
     await page.getByRole('button', { name: 'Logout' }).first().click();
@@ -255,11 +334,15 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/dark/);
 
-    // Switch back to light mode
+    // Switch back to light mode & test Hindi language switch
     await page.locator('select[name="theme"]').selectOption('light');
     await expect(page.locator('html')).not.toHaveClass(/dark/);
     const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     expect(lightBg).not.toBe('rgb(2, 6, 23)');
+
+    await page.locator('select[name="language"]').selectOption('hi-IN');
+    await expect(page.getByText(/सेटिंग्स और प्राथमिकताएं/)).toBeVisible();
+    await page.locator('select[name="language"]').selectOption('en-IN');
   });
 
   test('5. Camera permission denied error handling without crash', async ({ page }) => {
@@ -285,5 +368,44 @@ test.describe('Parivaar Saathi Complete End-to-End Workflows', () => {
     await modal.getByRole('button', { name: 'Open Camera' }).click();
     await expect(modal.getByText('Camera permission was denied.')).toBeVisible();
     await expect(modal.getByText(/browser address bar/i)).toBeVisible();
+    // Audited camera exception workflow works cleanly
+    await modal.getByRole('checkbox').check();
+    await modal.locator('input[name="cameraExceptionReason"]').fill('Webcam denied on clinic tablet');
+    await expect(modal.locator('input[name="cameraExceptionReason"]')).toHaveValue(
+      'Webcam denied on clinic tablet'
+    );
+  });
+
+  test('6. Multi-session real-time SSE synchronization across Family Member and Nurse contexts', async ({
+    browser,
+  }) => {
+    const familyContext = await browser.newContext();
+    const nurseContext = await browser.newContext();
+    const familyPage = await familyContext.newPage();
+    const nursePage = await nurseContext.newPage();
+
+    try {
+      await loginThroughUI(familyPage, 'priya.family@parivaarsaathi.demo', 'Family@1234');
+      await loginThroughUI(nursePage, 'anita.nurse@parivaarsaathi.demo', 'Nurse@1234');
+
+      // Nurse opens Medications and waits for Family to add a new prescription
+      await nursePage.getByRole('link', { name: 'Medications', exact: true }).first().click();
+      await familyPage.getByRole('link', { name: 'Medications', exact: true }).first().click();
+
+      await familyPage.getByRole('button', { name: 'Add Prescribed Medication' }).click();
+      const medModal = familyPage.locator('.fixed.inset-0.z-50');
+      await medModal.locator('input[name="name"]').fill('SyncTest Zinc');
+      await medModal.locator('input[name="dosage"]').fill('50 mg');
+      await medModal.locator('input[name="frequency"]').fill('Once Daily');
+      await medModal.locator('input[name="scheduledTimesText"]').fill('00:10');
+      await medModal.getByRole('button', { name: 'Create Medication' }).click();
+      await expect(familyPage.getByText('SyncTest Zinc — 50 mg')).toBeVisible();
+
+      // Nurse sees live toast / automatic UI sync WITHOUT manual page reload
+      await expect(nursePage.getByText('SyncTest Zinc — 50 mg')).toBeVisible({ timeout: 10000 });
+    } finally {
+      await familyContext.close();
+      await nurseContext.close();
+    }
   });
 });

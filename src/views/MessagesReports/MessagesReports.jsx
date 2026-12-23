@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../../hooks/useApp.js';
 import api from '../../services/apiClient.js';
-import { MessagesSquare, FileBarChart2, Plus, Send, Printer } from 'lucide-react';
+import { MessagesSquare, FileBarChart2, Plus, Send, Printer, Download } from 'lucide-react';
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Badge from '../../components/ui/Badge.jsx';
@@ -10,10 +11,12 @@ import Select from '../../components/ui/Select.jsx';
 import Modal from '../../components/ui/Modal.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 export const MessagesReports = () => {
-  const { currentUser, addToast } = useApp();
+  const { currentUser, addToast, syncVersion, careTimezone } = useApp();
   const [tab, setTab] = useState('messages');
+  const [reportPeriod, setReportPeriod] = useState('30d');
   const [conversations, setConversations] = useState([]);
   const [selectedConvo, setSelectedConvo] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -53,7 +56,7 @@ export const MessagesReports = () => {
     try {
       const [convRes, repRes, patRes, famRes] = await Promise.all([
         api.get('/conversations'),
-        api.get('/reports'),
+        api.get(`/reports?period=${reportPeriod}`),
         api.get('/patients'),
         api.get('/families'),
       ]);
@@ -63,23 +66,25 @@ export const MessagesReports = () => {
       setPatients(patRes.data?.patients || []);
       const fams = famRes.data?.families || [];
       setFamilies(fams);
-      if (fams[0] && !newForm.familyId) {
-        setNewForm((p) => ({ ...p, familyId: fams[0].id }));
+      if (fams[0]) {
+        setNewForm((p) => (p.familyId ? p : { ...p, familyId: fams[0].id }));
       }
       if (convos[0] && !selectedConvo) {
         setSelectedConvo(convos[0]);
         await loadMessages(convos[0].id);
+      } else if (selectedConvo) {
+        await loadMessages(selectedConvo.id);
       }
     } catch (err) {
       addToast(err.message || 'Failed to load messages & reports', 'error');
     } finally {
       setLoading(false);
     }
-  }, [addToast, loadMessages, newForm.familyId, selectedConvo]);
+  }, [addToast, loadMessages, reportPeriod, selectedConvo]);
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncVersion]);
 
   const handleSelectConvo = async (c) => {
     setSelectedConvo(c);
@@ -123,6 +128,34 @@ export const MessagesReports = () => {
     } catch (err) {
       addToast(err.message || 'Could not start conversation', 'error');
     }
+  };
+
+  const handleExportCsv = (rep) => {
+    const rows = [
+      ['Metric', 'Value'],
+      ['Patient Name', rep.patientName],
+      ['Blood Group', rep.bloodGroup || 'N/A'],
+      ['Adherence Rate (%)', rep.adherenceDisplay || 'N/A'],
+      ['Adherence Numerator / Denominator', `${rep.adherenceNumerator ?? 0}/${rep.adherenceDenominator ?? 0}`],
+      ['Reporting Period', rep.reportingPeriod || 'Last 30 days'],
+      ['Given Doses', String(rep.givenDosesCount)],
+      ['Not Given Doses', String(rep.notGivenDosesCount)],
+      ['Overdue / Missed Doses', String(rep.missedDosesCount || 0)],
+      ['Active Medications', String(rep.activeMedicationsCount)],
+      ['Care Tasks Completed', `${rep.completedCareTasksCount}/${rep.totalCareTasksCount}`],
+      ['Upcoming Appointments', String(rep.upcomingAppointmentsCount)],
+      ['Generated At', rep.generatedAt],
+    ];
+    const csv = rows
+      .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${rep.patientName.toLowerCase().replace(/\s+/g, '-')}-care-report.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   if (loading) return <LoadingSpinner label="Loading messages & reports..." />;
@@ -235,7 +268,7 @@ export const MessagesReports = () => {
                           </div>
                           <div>{m.body}</div>
                           <div className="text-[10px] opacity-75 mt-1">
-                            {new Date(m.createdAt).toLocaleString()}
+                            {formatCareDateTime(m.createdAt, careTimezone)}
                           </div>
                         </div>
                       );
@@ -261,6 +294,28 @@ export const MessagesReports = () => {
         </div>
       ) : (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Reporting Period
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: '7d', label: 'Last 7 Days' },
+                { key: '30d', label: 'Last 30 Days' },
+                { key: '90d', label: 'Last 90 Days' },
+                { key: 'all', label: 'All Time' },
+              ].map((p) => (
+                <Button
+                  key={p.key}
+                  size="sm"
+                  variant={reportPeriod === p.key ? 'primary' : 'secondary'}
+                  onClick={() => setReportPeriod(p.key)}
+                >
+                  {p.label}
+                </Button>
+              ))}
+            </div>
+          </div>
           {reports.length === 0 ? (
             <EmptyState title="No patient reports available" />
           ) : (
@@ -270,22 +325,34 @@ export const MessagesReports = () => {
                   <div>
                     <CardTitle>{rep.patientName} — Healthcare Summary Report</CardTitle>
                     <CardDescription>
-                      Blood Group: {rep.bloodGroup || 'N/A'} · Generated{' '}
-                      {new Date(rep.generatedAt).toLocaleString()}
+                      Period: {rep.reportingPeriod || 'Last 30 days'} · Blood Group: {rep.bloodGroup || 'N/A'} · Generated{' '}
+                      {formatCareDateTime(rep.generatedAt, rep.careTimezone || careTimezone)}
                     </CardDescription>
                   </div>
-                  <Button size="sm" variant="secondary" icon={Printer} onClick={() => window.print()}>
-                    Print Report
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" icon={Download} onClick={() => handleExportCsv(rep)}>
+                      Export CSV
+                    </Button>
+                    <Button size="sm" variant="secondary" icon={Printer} onClick={() => window.print()}>
+                      Print Report
+                    </Button>
+                  </div>
                 </CardHeader>
-                <CardContent className="space-y-3 text-xs">
+                <CardContent className="space-y-4 text-xs">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="p-3 rounded bg-slate-50 border border-slate-200">
                       <div className="text-slate-500">Adherence Rate</div>
-                      <div className="text-lg font-bold text-slate-900">{rep.adherenceRate}%</div>
+                      <div className="text-lg font-bold text-slate-900">
+                        {rep.adherenceDisplay || 'N/A'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {rep.adherenceDenominator > 0
+                          ? `${rep.adherenceNumerator}/${rep.adherenceDenominator} applicable`
+                          : 'No applicable doses'}
+                      </div>
                     </div>
                     <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                      <div className="text-slate-500">Doses Given / Total</div>
+                      <div className="text-slate-500">Given / Applicable</div>
                       <div className="text-lg font-bold text-slate-900">
                         {rep.givenDosesCount} / {rep.totalDoseRecords}
                       </div>
@@ -300,6 +367,24 @@ export const MessagesReports = () => {
                         {rep.completedCareTasksCount} / {rep.totalCareTasksCount}
                       </div>
                     </div>
+                  </div>
+
+                  <div className="h-52 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={[
+                          { label: 'Given', value: rep.givenDosesCount },
+                          { label: 'Not Given', value: rep.notGivenDosesCount },
+                          { label: 'Missed', value: rep.missedDosesCount || 0 },
+                          { label: 'Tasks Done', value: rep.completedCareTasksCount },
+                        ]}
+                      >
+                        <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                        <Tooltip />
+                        <Bar dataKey="value" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <span className="font-semibold text-slate-700">Conditions:</span>
@@ -342,6 +427,23 @@ export const MessagesReports = () => {
             onChange={(e) => setNewForm({ ...newForm, subject: e.target.value })}
             placeholder="Enter conversation subject"
           />
+          {(() => {
+            const targetFam = families.find((f) => f.id === newForm.familyId) || families[0];
+            if (!targetFam) return null;
+            const recipients = [
+              targetFam.primaryContact?.name ? `${targetFam.primaryContact.name} (Primary Family)` : null,
+              ...(targetFam.coCaregivers || []).map((c) => `${c.name} (Co-Caregiver)`),
+              ...(targetFam.nurseAssignments || [])
+                .filter((na) => na.status === 'ACTIVE')
+                .map((na) => `${na.nurse.name} (Assigned Nurse)`),
+            ].filter(Boolean);
+            return (
+              <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-xs text-blue-900">
+                <strong>Authorized Recipients ({recipients.length}):</strong>{' '}
+                {recipients.join(', ')}
+              </div>
+            );
+          })()}
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
               Message *

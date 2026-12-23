@@ -8,7 +8,13 @@ import {
   getAuthorizedPatientIds,
 } from '../services/authorizationService.js';
 import { logActivity, notifyFamilyCareTeam } from '../services/activityService.js';
-import { NotFoundError, ValidationError, asyncHandler } from '../utils/errors.js';
+import {
+  isValidDateString,
+  isValidTimeString,
+  resolveValidTimeZone,
+  zonedDateTimeToUtc,
+} from '../utils/dates.js';
+import { ConflictError, NotFoundError, ValidationError, asyncHandler } from '../utils/errors.js';
 
 const router = express.Router();
 
@@ -60,8 +66,13 @@ const createAppointmentSchema = z.object({
   doctorName: z.string().trim().min(2, 'Doctor or provider name is required').max(120),
   specialty: z.string().trim().max(100).optional().or(z.literal('')),
   clinicOrLocation: z.string().trim().max(180).optional().or(z.literal('')),
-  appointmentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid date YYYY-MM-DD required'),
-  appointmentTime: z.string().trim().min(1, 'Time is required').max(20),
+  appointmentDate: z
+    .string()
+    .refine((v) => isValidDateString(v), 'Valid calendar date YYYY-MM-DD required'),
+  appointmentTime: z
+    .string()
+    .trim()
+    .refine((v) => isValidTimeString(v), 'Appointment time must use 24-hour HH:mm format'),
   appointmentType: z
     .enum(['IN_PERSON', 'TELECONSULTATION', 'FOLLOW_UP', 'DIAGNOSTIC'])
     .default('IN_PERSON'),
@@ -165,7 +176,7 @@ router.patch(
   asyncHandler(async (req, res) => {
     const existing = await prisma.appointment.findUnique({
       where: { id: req.params.id },
-      include: { patient: true },
+      include: { patient: true, family: { select: { careTimezone: true } } },
     });
     if (!existing) {
       throw new NotFoundError('Appointment not found.');
@@ -174,17 +185,53 @@ router.patch(
 
     const schema = z.object({
       status: z.enum(['SCHEDULED', 'COMPLETED', 'CANCELLED', 'RESCHEDULED']).optional(),
-      appointmentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      appointmentTime: z.string().trim().max(20).optional(),
+      appointmentDate: z
+        .string()
+        .refine((v) => isValidDateString(v), 'Valid calendar date YYYY-MM-DD required')
+        .optional(),
+      appointmentTime: z
+        .string()
+        .trim()
+        .refine((v) => isValidTimeString(v), 'Time must use HH:mm format')
+        .optional(),
       clinicOrLocation: z.string().trim().max(180).optional().nullable(),
       notes: z.string().trim().max(500).optional().nullable(),
+      confirmFutureCompletion: z.boolean().optional(),
     });
     const parsed = schema.parse(req.body);
+
+    // Enforce valid status transitions
+    if (existing.status === 'COMPLETED' && parsed.status && parsed.status !== 'COMPLETED') {
+      throw new ConflictError('A completed appointment cannot be transitioned back to active/cancelled.');
+    }
+    if (existing.status === 'CANCELLED' && parsed.status && parsed.status !== 'CANCELLED') {
+      throw new ConflictError('Cancelled appointments cannot be reopened. Please create a new appointment.');
+    }
+
+    const nextDate = parsed.appointmentDate || existing.appointmentDate;
+    const nextTime = parsed.appointmentTime || existing.appointmentTime;
+    const tz = resolveValidTimeZone(existing.family?.careTimezone);
+    const apptUtc = isValidTimeString(nextTime)
+      ? zonedDateTimeToUtc(nextDate, nextTime, tz)
+      : zonedDateTimeToUtc(nextDate, '09:00', tz);
+
+    if (
+      parsed.status === 'COMPLETED' &&
+      apptUtc.getTime() > Date.now() &&
+      !parsed.confirmFutureCompletion
+    ) {
+      throw new ValidationError(
+        'This appointment is still scheduled in the future. Confirm early completion before marking it completed.',
+        { code: 'FUTURE_APPOINTMENT_CONFIRM_REQUIRED', requiresConfirmation: true }
+      );
+    }
+
+    const { confirmFutureCompletion: _ignoreConfirm, ...updateFields } = parsed;
 
     const updated = await prisma.$transaction(async (tx) => {
       const appt = await tx.appointment.update({
         where: { id: existing.id },
-        data: parsed,
+        data: updateFields,
         include: {
           family: { select: { id: true, familyName: true } },
           patient: { select: { id: true, fullName: true } },
@@ -214,6 +261,8 @@ router.patch(
           message: `Appointment with ${appt.doctorName} for ${existing.patient.fullName} is now ${appt.status}.`,
           relatedEntityType: 'Appointment',
           relatedEntityId: appt.id,
+          domain: 'appointments',
+          action: 'updated',
         },
         tx
       );

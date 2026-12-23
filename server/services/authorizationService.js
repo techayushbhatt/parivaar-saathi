@@ -5,14 +5,23 @@ export async function getAuthorizedFamilyIds(user) {
   if (!user) return [];
 
   if (user.role === 'FAMILY_MEMBER') {
+    const ids = new Set();
     if (user.familyProfile?.id) {
-      return [user.familyProfile.id];
+      ids.add(user.familyProfile.id);
+    } else {
+      const fam = await prisma.familyProfile.findUnique({
+        where: { userId: user.id },
+        select: { id: true },
+      });
+      if (fam) ids.add(fam.id);
     }
-    const fam = await prisma.familyProfile.findUnique({
-      where: { userId: user.id },
-      select: { id: true },
+
+    const memberships = await prisma.familyMembership.findMany({
+      where: { userId: user.id, isActive: true },
+      select: { familyId: true },
     });
-    return fam ? [fam.id] : [];
+    for (const m of memberships) ids.add(m.familyId);
+    return [...ids];
   }
 
   if (user.role === 'NURSE') {
@@ -114,6 +123,12 @@ export async function getFamilyCareTeamUserIds(familyId, patientId = null) {
     select: { userId: true },
   });
   if (family?.userId) userIds.add(family.userId);
+
+  const coMembers = await prisma.familyMembership.findMany({
+    where: { familyId, isActive: true },
+    select: { userId: true },
+  });
+  for (const m of coMembers) userIds.add(m.userId);
 
   const activeAssignments = await prisma.nurseAssignment.findMany({
     where: { familyId, status: 'ACTIVE' },

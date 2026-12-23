@@ -23,9 +23,35 @@ export const openApiSpec = {
     '/api/health': {
       get: { summary: 'Health check', security: [], responses: { 200: { description: 'Server and DB status' } } },
     },
+    '/api/auth/send-otp': {
+      post: {
+        summary: 'Validate deliverable email and send 6-digit verification OTP via SMTP',
+        security: [],
+        responses: {
+          200: { description: 'OTP sent to recipient email' },
+          400: { description: 'Invalid, disposable, or undeliverable email domain' },
+          429: { description: 'Cooldown or rate limit active' },
+          503: { description: 'SMTP credentials not configured' },
+        },
+      },
+    },
+    '/api/auth/verify-otp': {
+      post: {
+        summary: 'Verify a 6-digit email OTP before completing registration or password reset',
+        security: [],
+        responses: { 200: { description: 'OTP verified' }, 400: { description: 'Invalid or expired OTP' } },
+      },
+    },
+    '/api/auth/forgot-password/reset': {
+      post: {
+        summary: 'Reset password using a verified RESET_PASSWORD email OTP',
+        security: [],
+        responses: { 200: { description: 'Password reset' }, 400: { description: 'Invalid or expired OTP' } },
+      },
+    },
     '/api/auth/register': {
       post: {
-        summary: 'Register a new Family Member account',
+        summary: 'Register a new Family Member account with verified email OTP',
         security: [],
         responses: { 201: { description: 'Family member registered & session cookie set' }, 403: { description: 'Public nurse/patient registration blocked' } },
       },
@@ -49,6 +75,13 @@ export const openApiSpec = {
     '/api/users/me': {
       get: { summary: 'Get authenticated user profile', responses: { 200: { description: 'Current user' } } },
       patch: { summary: 'Update profile and preferences', responses: { 200: { description: 'Updated user' } } },
+    },
+    '/api/users/me/deactivate': {
+      post: { summary: 'Deactivate current account while preserving care history', responses: { 200: { description: 'Account deactivated' } } },
+    },
+    '/api/vitals': {
+      get: { summary: 'List patient vital readings', responses: { 200: { description: 'Vitals list' } } },
+      post: { summary: 'Record patient vitals (BP, Blood Sugar, Pulse, SpO2, Temp)', responses: { 201: { description: 'Vital recorded' } } },
     },
     '/api/dashboard': {
       get: { summary: 'Role-specific dashboard summary metrics and lists', responses: { 200: { description: 'Dashboard data' } } },
@@ -129,6 +162,12 @@ export const openApiSpec = {
     },
     '/api/notifications': {
       get: { summary: 'List user notifications', responses: { 200: { description: 'Notifications' } } },
+    },
+    '/api/events': {
+      get: { summary: 'Authenticated Server-Sent Events (SSE) stream for live care-team sync & missed-event recovery', responses: { 200: { description: 'text/event-stream' } } },
+    },
+    '/api/reminders/{scheduleId}/acknowledge': {
+      post: { summary: 'Acknowledge an active overdue medication reminder without falsely recording administration', responses: { 200: { description: 'Reminder acknowledged' } } },
     },
     '/api/notifications/{id}/read': {
       patch: { summary: 'Mark notification as read', responses: { 200: { description: 'Notification read' } } },

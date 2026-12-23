@@ -16,6 +16,8 @@ import {
   Users,
   BellRing,
   ShieldCheck,
+  CheckCircle2,
+  ArrowLeft,
 } from 'lucide-react';
 import Button from '../../components/ui/Button.jsx';
 import Input from '../../components/ui/Input.jsx';
@@ -55,8 +57,15 @@ export const Login = () => {
   const location = useLocation();
 
   const [mode, setMode] = useState('login'); // 'login' | 'register' | 'invite'
+  const [forgotMode, setForgotMode] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [familyName, setFamilyName] = useState('');
@@ -65,6 +74,15 @@ export const Login = () => {
   const [qualification, setQualification] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpCooldown]);
 
   useEffect(() => {
     if (currentUser) {
@@ -72,6 +90,74 @@ export const Login = () => {
       navigate(target, { replace: true });
     }
   }, [currentUser, navigate, location]);
+
+  const resetOtpState = () => {
+    setOtp('');
+    setOtpSent(false);
+    setOtpVerified(false);
+    setOtpCooldown(0);
+  };
+
+  const handleSendOtp = async (purpose) => {
+    setErrorMessage('');
+    setStatusMessage('');
+    const targetEmail = email.trim();
+    if (!targetEmail) {
+      setErrorMessage('Please enter your email address first.');
+      return;
+    }
+    setOtpSending(true);
+    try {
+      const res = await api.post(
+        '/auth/send-otp',
+        {
+          email: targetEmail,
+          purpose,
+          name: name.trim() || undefined,
+        },
+        { skipAuthRedirect: true }
+      );
+      setOtpSent(true);
+      setOtpVerified(false);
+      setOtpCooldown(res.data?.cooldownSeconds ?? 60);
+      setStatusMessage(
+        res.message ||
+          `A 6-digit verification OTP has been sent to ${targetEmail}. Please check your inbox.`
+      );
+    } catch (err) {
+      setErrorMessage(err.message || 'Unable to send OTP to this email address.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyOtpClick = async (purpose) => {
+    setErrorMessage('');
+    setStatusMessage('');
+    if (!email.trim() || otp.trim().length !== 6) {
+      setErrorMessage('Enter your email address and the 6-digit OTP.');
+      return;
+    }
+    setOtpSending(true);
+    try {
+      const res = await api.post(
+        '/auth/verify-otp',
+        {
+          email: email.trim(),
+          otp: otp.trim(),
+          purpose,
+        },
+        { skipAuthRedirect: true }
+      );
+      setOtpVerified(true);
+      setStatusMessage(res.message || 'Email verified successfully.');
+    } catch (err) {
+      setOtpVerified(false);
+      setErrorMessage(err.message || 'Invalid or expired OTP.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
 
   const handleVerifyInvite = async () => {
     setErrorMessage('');
@@ -93,6 +179,40 @@ export const Login = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMessage('');
+    setStatusMessage('');
+
+    if (mode === 'login' && forgotMode) {
+      if (!email.trim() || otp.trim().length !== 6 || newPassword.length < 8) {
+        setErrorMessage(
+          'Enter your email, 6-digit reset OTP, and a new password (min. 8 characters).'
+        );
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await api.post(
+          '/auth/forgot-password/reset',
+          {
+            email: email.trim(),
+            otp: otp.trim(),
+            newPassword,
+          },
+          { skipAuthRedirect: true }
+        );
+        setForgotMode(false);
+        setNewPassword('');
+        setPassword('');
+        resetOtpState();
+        setStatusMessage(
+          res.message || 'Password reset successfully. Sign in with your new password.'
+        );
+      } catch (err) {
+        setErrorMessage(err.message || 'Could not reset password.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (mode === 'login') {
       if (!email.trim() || !password) {
@@ -116,11 +236,18 @@ export const Login = () => {
         setErrorMessage('Password must be at least 8 characters long.');
         return;
       }
+      if (!/^\d{6}$/.test(otp.trim())) {
+        setErrorMessage(
+          'Please click "Send OTP" and enter the 6-digit verification code sent to your email.'
+        );
+        return;
+      }
       setLoading(true);
       try {
         await register({
           name: name.trim(),
           email: email.trim(),
+          otp: otp.trim(),
           password,
           phone: phone.trim(),
           familyName: familyName.trim() || undefined,
@@ -158,7 +285,12 @@ export const Login = () => {
   };
 
   const authHeading =
-    mode === 'login'
+    mode === 'login' && forgotMode
+      ? {
+          title: 'Reset your password',
+          subtitle: 'Verify your registered email address with a 6-digit OTP.',
+        }
+      : mode === 'login'
       ? {
           title: 'Sign in to your workspace',
           subtitle: 'Access your role-based care portal securely.',
@@ -310,7 +442,10 @@ export const Login = () => {
                       type="button"
                       onClick={() => {
                         setMode(tab.key);
+                        setForgotMode(false);
                         setErrorMessage('');
+                        setStatusMessage('');
+                        resetOtpState();
                       }}
                       className={`flex-1 pb-3 text-xs sm:text-sm font-semibold border-b-2 text-center transition-colors ${
                         mode === tab.key
@@ -332,6 +467,16 @@ export const Login = () => {
                   </div>
                 )}
 
+                {statusMessage && (
+                  <div
+                    role="status"
+                    className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-md flex items-start gap-2"
+                  >
+                    <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5 text-emerald-600" />
+                    <span>{statusMessage}</span>
+                  </div>
+                )}
+
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {mode === 'invite' && (
                     <div className="space-y-3">
@@ -339,6 +484,7 @@ export const Login = () => {
                         <Input
                           label="Invitation Code"
                           name="inviteCode"
+                          autoComplete="one-time-code"
                           required
                           value={inviteCode}
                           onChange={(e) => setInviteCode(e.target.value)}
@@ -396,47 +542,167 @@ export const Login = () => {
                   {mode === 'invite' && inviteInfo?.role === 'NURSE' && (
                     <Input
                       label="Nursing Qualification"
+                      name="qualification"
+                      value={qualification}
+                      onChange={(e) => setQualification(e.target.value)}
                       placeholder="Enter your nursing qualification"
                     />
                   )}
 
                   {mode !== 'invite' && (
-                    <Input
-                      label="Email Address"
-                      name="email"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Enter your email address"
-                      icon={Mail}
-                    />
+                    <div className="space-y-3">
+                      <div className={mode === 'register' || forgotMode ? 'flex items-end gap-2' : ''}>
+                        <Input
+                          label="Email Address"
+                          name="email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (otpSent || otpVerified) {
+                              resetOtpState();
+                            }
+                          }}
+                          placeholder="Enter your email address"
+                          icon={Mail}
+                        />
+                        {(mode === 'register' || forgotMode) && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={otpSending || otpCooldown > 0 || !email.trim()}
+                            onClick={() =>
+                              handleSendOtp(forgotMode ? 'RESET_PASSWORD' : 'REGISTER')
+                            }
+                            className="whitespace-nowrap"
+                          >
+                            {otpSending
+                              ? 'Sending...'
+                              : otpCooldown > 0
+                              ? `Resend (${otpCooldown}s)`
+                              : otpSent
+                              ? 'Resend OTP'
+                              : 'Send OTP'}
+                          </Button>
+                        )}
+                      </div>
+
+                      {(mode === 'register' || forgotMode) && (
+                        <div className="flex items-end gap-2">
+                          <Input
+                            label="Email Verification OTP"
+                            name="otp"
+                            autoComplete="one-time-code"
+                            inputMode="numeric"
+                            maxLength={6}
+                            required
+                            value={otp}
+                            onChange={(e) => {
+                              setOtp(e.target.value.replace(/\D/g, '').slice(0, 6));
+                              setOtpVerified(false);
+                            }}
+                            placeholder="Enter 6-digit OTP from email"
+                            icon={KeyRound}
+                            helperText={
+                              otpVerified
+                                ? 'Email OTP verified.'
+                                : 'We send a 6-digit code only to real, deliverable email addresses.'
+                            }
+                          />
+                          {mode === 'register' && (
+                            <Button
+                              type="button"
+                              variant={otpVerified ? 'primary' : 'secondary'}
+                              disabled={otpSending || otp.trim().length !== 6}
+                              onClick={() => handleVerifyOtpClick('REGISTER')}
+                              className="whitespace-nowrap mb-[18px]"
+                            >
+                              {otpVerified ? 'Verified' : 'Verify'}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
 
-                  <Input
-                    label="Password"
-                    name="password"
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      mode === 'login'
-                        ? 'Enter your password'
-                        : 'Create a password (min. 8 characters)'
-                    }
-                    icon={Lock}
-                  />
+                  {mode === 'login' && forgotMode ? (
+                    <>
+                      <Input
+                        label="New Password"
+                        name="newPassword"
+                        type="password"
+                        required
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Create a new password (min. 8 characters)"
+                        icon={Lock}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotMode(false);
+                            setErrorMessage('');
+                            setStatusMessage('');
+                            resetOtpState();
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          Back to Sign In
+                        </button>
+                      </div>
+                      <Button type="submit" className="w-full" disabled={loading}>
+                        {loading ? 'Resetting password...' : 'Reset Password'}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <Input
+                          label="Password"
+                          name="password"
+                          type="password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={
+                            mode === 'login'
+                              ? 'Enter your password'
+                              : 'Create a password (min. 8 characters)'
+                          }
+                          icon={Lock}
+                        />
+                        {mode === 'login' && (
+                          <div className="mt-1.5 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForgotMode(true);
+                                setErrorMessage('');
+                                setStatusMessage('');
+                                resetOtpState();
+                              }}
+                              className="text-xs font-medium text-blue-700 hover:underline"
+                            >
+                              Forgot password?
+                            </button>
+                          </div>
+                        )}
+                      </div>
 
-                  <Button type="submit" className="w-full" disabled={loading}>
-                    {loading
-                      ? 'Please wait...'
-                      : mode === 'login'
-                      ? 'Sign In'
-                      : mode === 'register'
-                      ? 'Create Family Account'
-                      : 'Complete Invited Setup'}
-                  </Button>
+                      <Button type="submit" className="w-full" disabled={loading}>
+                        {loading
+                          ? 'Please wait...'
+                          : mode === 'login'
+                          ? 'Sign In'
+                          : mode === 'register'
+                          ? 'Create Family Account'
+                          : 'Complete Invited Setup'}
+                      </Button>
+                    </>
+                  )}
                 </form>
               </CardContent>
             </Card>

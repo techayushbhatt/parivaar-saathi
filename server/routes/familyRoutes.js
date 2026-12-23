@@ -6,7 +6,8 @@ import {
   assertCanAccessFamily,
   getAuthorizedFamilyIds,
 } from '../services/authorizationService.js';
-import { createNotifications, logActivity } from '../services/activityService.js';
+import { createNotifications, emitCareSyncForFamily, logActivity } from '../services/activityService.js';
+import { isValidTimeZone } from '../utils/dates.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -25,6 +26,12 @@ const familyInclude = {
     where: { isActive: true },
     include: {
       patient: true,
+    },
+  },
+  memberships: {
+    where: { isActive: true },
+    include: {
+      user: { select: { id: true, name: true, email: true, phone: true } },
     },
   },
   nurseAssignments: {
@@ -49,8 +56,18 @@ function formatFamily(family) {
     familyCode: family.familyCode,
     address: family.address,
     city: family.city,
+    careTimezone: family.careTimezone,
     emergencyNotes: family.emergencyNotes,
     primaryContact: family.user,
+    coCaregivers: (family.memberships || []).map((m) => ({
+      id: m.id,
+      userId: m.userId,
+      relationLabel: m.relationLabel,
+      joinedAt: m.joinedAt,
+      name: m.user.name,
+      email: m.user.email,
+      phone: m.user.phone,
+    })),
     createdAt: family.createdAt,
     patients: (family.familyPatients || []).map((fp) => ({
       ...fp.patient,
@@ -75,6 +92,7 @@ function formatFamily(family) {
         email: na.nurse.user.email,
         phone: na.nurse.user.phone,
         qualification: na.nurse.qualification,
+        qualificationStatus: na.nurse.qualificationStatus,
         specialization: na.nurse.specialization,
         licenseNumber: na.nurse.licenseNumber,
         shiftPreference: na.nurse.shiftPreference,
@@ -176,15 +194,16 @@ router.patch(
   requireAuth,
   requireRole('FAMILY_MEMBER'),
   asyncHandler(async (req, res) => {
-    const fam = await assertCanAccessFamily(req.user, req.params.id);
-    if (fam.userId !== req.user.id) {
-      throw new ForbiddenError('Only the family owner can modify family details.');
-    }
+    await assertCanAccessFamily(req.user, req.params.id);
 
     const schema = z.object({
       familyName: z.string().trim().min(2).max(120).optional(),
       address: z.string().trim().max(250).optional().nullable(),
       city: z.string().trim().max(80).optional().nullable(),
+      careTimezone: z
+        .string()
+        .refine((v) => isValidTimeZone(v), 'Invalid IANA care timezone')
+        .optional(),
       emergencyNotes: z.string().trim().max(500).optional().nullable(),
     });
     const parsed = schema.parse(req.body);
@@ -226,6 +245,7 @@ router.get(
             email: n.user.email,
             phone: n.user.phone,
             qualification: n.qualification,
+            qualificationStatus: n.qualificationStatus,
             specialization: n.specialization,
             licenseNumber: n.licenseNumber,
             shiftPreference: n.shiftPreference,
@@ -245,9 +265,6 @@ router.post(
   requireRole('FAMILY_MEMBER'),
   asyncHandler(async (req, res) => {
     const family = await assertCanAccessFamily(req.user, req.params.id);
-    if (family.userId !== req.user.id) {
-      throw new ForbiddenError('Only the family owner can assign nurses.');
-    }
 
     const schema = z.object({
       nurseId: z.string().optional(),
@@ -317,6 +334,10 @@ router.post(
           message: `You have been assigned to ${family.familyName}.`,
           relatedEntityType: 'NurseAssignment',
           relatedEntityId: created.id,
+          familyId: family.id,
+          actorUserId: req.user.id,
+          domain: 'assignments',
+          action: 'created',
         },
         tx
       );
@@ -347,9 +368,6 @@ router.patch(
   requireRole('FAMILY_MEMBER'),
   asyncHandler(async (req, res) => {
     const family = await assertCanAccessFamily(req.user, req.params.id);
-    if (family.userId !== req.user.id) {
-      throw new ForbiddenError('Only the family owner can update nurse assignments.');
-    }
 
     const schema = z.object({
       status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
@@ -391,7 +409,34 @@ router.patch(
         tx
       );
 
+      await createNotifications(
+        [existing.nurse.userId],
+        {
+          type: 'ASSIGNMENT',
+          title:
+            parsed.status === 'INACTIVE'
+              ? 'Family Assignment Ended'
+              : 'Family Assignment Updated',
+          message: `Your assignment with ${family.familyName} is now ${record.status}.`,
+          relatedEntityType: 'NurseAssignment',
+          relatedEntityId: record.id,
+          familyId: family.id,
+          actorUserId: req.user.id,
+          domain: 'assignments',
+          action: 'updated',
+        },
+        tx
+      );
+
       return record;
+    });
+
+    await emitCareSyncForFamily({
+      familyId: family.id,
+      actorUserId: req.user.id,
+      domain: 'assignments',
+      action: 'updated',
+      entityId: updated.id,
     });
 
     res.json({ success: true, data: { assignment: updated } });

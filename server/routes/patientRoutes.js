@@ -9,6 +9,8 @@ import {
   getAuthorizedPatientIds,
 } from '../services/authorizationService.js';
 import { logActivity } from '../services/activityService.js';
+import { computePatientAdherence, getEffectiveRecordOutcome } from '../services/adherenceService.js';
+import { resolveValidTimeZone } from '../utils/dates.js';
 import {
   ForbiddenError,
   NotFoundError,
@@ -67,8 +69,8 @@ const createPatientSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name is required').max(120),
   relationship: z.string().trim().min(1, 'Relationship is required').max(60),
   dateOfBirth: z.string().trim().min(4, 'Date of birth is required').max(30),
-  gender: z.string().trim().min(1, 'Gender is required').max(30),
-  bloodGroup: z.string().trim().min(1, 'Blood group is required').max(10),
+  gender: z.string().trim().min(1, 'Please select patient gender').max(30),
+  bloodGroup: z.string().trim().min(1, 'Please select blood group or Unknown').max(30),
   contactNumber: z.string().trim().max(30).optional().or(z.literal('')),
   medicalConditions: z.union([z.array(z.string()), z.string()]).optional(),
   allergies: z.union([z.array(z.string()), z.string()]).optional(),
@@ -254,9 +256,23 @@ router.get(
           include: {
             medication: { select: { id: true, name: true, dosage: true } },
             nurse: { select: { id: true, name: true } },
-            attachments: true,
+            attachments: {
+              select: {
+                id: true,
+                fileName: true,
+                originalName: true,
+                mimeType: true,
+                fileSize: true,
+                createdAt: true,
+              },
+            },
             audits: { include: { actor: { select: { id: true, name: true, role: true } } } },
           },
+        },
+        vitals: {
+          orderBy: { recordedAt: 'desc' },
+          take: 30,
+          include: { recordedBy: { select: { id: true, name: true, role: true } } },
         },
         appointments: { orderBy: [{ appointmentDate: 'desc' }, { appointmentTime: 'asc' }] },
         careTasks: {
@@ -302,10 +318,17 @@ router.get(
           email: na.nurse.user.email,
           phone: na.nurse.user.phone,
           qualification: na.nurse.qualification,
+          qualificationStatus: na.nurse.qualificationStatus,
           specialization: na.nurse.specialization,
         },
       }))
     );
+
+    const period = req.query.period ? String(req.query.period) : '30d';
+    const tz = resolveValidTimeZone(
+      req.user?.preferences?.timezone || visibleFamilyLinks[0]?.family?.careTimezone
+    );
+    const adherenceSummary = await computePatientAdherence(patient.id, { period, timeZone: tz });
 
     res.json({
       success: true,
@@ -323,9 +346,14 @@ router.get(
             ...m,
             scheduledTimes: parseJsonArray(m.scheduledTimes),
           })),
-          medicationRecords: patient.medicationRecords,
+          medicationRecords: patient.medicationRecords.map((r) => ({
+            ...r,
+            effectiveStatus: getEffectiveRecordOutcome(r),
+          })),
+          adherenceSummary,
           appointments: patient.appointments,
           careTasks: patient.careTasks,
+          vitals: patient.vitals,
           activityLogs: patient.activityLogs,
           careTeam,
         },
@@ -371,7 +399,7 @@ router.patch(
       fullName: z.string().trim().min(2).max(120).optional(),
       dateOfBirth: z.string().trim().max(30).optional(),
       gender: z.string().trim().max(30).optional(),
-      bloodGroup: z.string().trim().max(10).optional(),
+      bloodGroup: z.string().trim().max(30).optional(),
       contactNumber: z.string().trim().max(30).optional().nullable(),
       medicalConditions: z.union([z.array(z.string()), z.string()]).optional(),
       allergies: z.union([z.array(z.string()), z.string()]).optional(),

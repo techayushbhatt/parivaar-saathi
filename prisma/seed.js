@@ -11,6 +11,14 @@ import {
 const prisma = new PrismaClient();
 
 export async function seedDatabase() {
+  if (
+    process.env.NODE_ENV === 'test' &&
+    !(process.env.DATABASE_URL || '').includes('test.db')
+  ) {
+    throw new Error(
+      'SAFETY GUARD: seedDatabase() in test mode refused to run against a non-test DATABASE_URL.'
+    );
+  }
   const today = getTodayDateString();
   const yesterday = getRelativeDateString(-1);
   const tomorrow = getRelativeDateString(1);
@@ -24,17 +32,23 @@ export async function seedDatabase() {
   await prisma.activityLog.deleteMany();
   await prisma.recordAudit.deleteMany();
   await prisma.recordAttachment.deleteMany();
+  await prisma.inventoryTransaction.deleteMany();
   await prisma.medicationRecord.deleteMany();
+  await prisma.medicationReminderState.deleteMany();
   await prisma.medicationSchedule.deleteMany();
   await prisma.medicineInventory.deleteMany();
+  await prisma.medicationAudit.deleteMany();
   await prisma.medication.deleteMany();
   await prisma.careTask.deleteMany();
   await prisma.appointment.deleteMany();
   await prisma.complaint.deleteMany();
   await prisma.reminder.deleteMany();
+  await prisma.patientVital.deleteMany();
+  await prisma.familyMembership.deleteMany();
   await prisma.nurseAssignment.deleteMany();
   await prisma.familyPatient.deleteMany();
   await prisma.invitation.deleteMany();
+  await prisma.emailOtp.deleteMany();
   await prisma.session.deleteMany();
   await prisma.patientProfile.deleteMany();
   await prisma.nurseProfile.deleteMany();
@@ -52,6 +66,8 @@ export async function seedDatabase() {
       email: 'anita.nurse@parivaarsaathi.demo',
       passwordHash: nursePassword,
       role: 'NURSE',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
       phone: '+91 98201 11223',
       preferences: JSON.stringify({ theme: 'light', fontSize: 'medium', emailAlerts: false }),
     },
@@ -63,6 +79,8 @@ export async function seedDatabase() {
       email: 'vikram.nurse@parivaarsaathi.demo',
       passwordHash: nursePassword,
       role: 'NURSE',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
       phone: '+91 98201 44556',
       preferences: JSON.stringify({ theme: 'light', fontSize: 'medium' }),
     },
@@ -74,6 +92,8 @@ export async function seedDatabase() {
       email: 'priya.family@parivaarsaathi.demo',
       passwordHash: familyPassword,
       role: 'FAMILY_MEMBER',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
       phone: '+91 98765 43210',
       preferences: JSON.stringify({ theme: 'light', fontSize: 'medium' }),
     },
@@ -85,6 +105,8 @@ export async function seedDatabase() {
       email: 'meera.family@parivaarsaathi.demo',
       passwordHash: familyPassword,
       role: 'FAMILY_MEMBER',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
       phone: '+91 98450 22334',
       preferences: JSON.stringify({ theme: 'light', fontSize: 'medium' }),
     },
@@ -96,6 +118,8 @@ export async function seedDatabase() {
       email: 'ramesh.patient@parivaarsaathi.demo',
       passwordHash: patientPassword,
       role: 'PATIENT',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
       phone: '+91 98765 43212',
       preferences: JSON.stringify({ theme: 'light', fontSize: 'large', highContrast: false }),
     },
@@ -107,6 +131,8 @@ export async function seedDatabase() {
       email: 'lakshmi.patient@parivaarsaathi.demo',
       passwordHash: patientPassword,
       role: 'PATIENT',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
       phone: '+91 98450 77889',
       preferences: JSON.stringify({ theme: 'light', fontSize: 'large' }),
     },
@@ -364,6 +390,8 @@ export async function seedDatabase() {
         familyId: s.med.familyId,
         scheduledDate: s.date,
         scheduledTime: s.time,
+        scheduledAtUtc: combineDateAndTime(s.date, s.time, 'Asia/Kolkata'),
+        careTimezone: 'Asia/Kolkata',
         label: getTimeLabel(s.time),
         status: s.status,
       },
@@ -382,6 +410,8 @@ export async function seedDatabase() {
       scheduledAt: combineDateAndTime(yesterday, '08:30'),
       recordedAt: combineDateAndTime(yesterday, '08:35'),
       administrationStatus: 'GIVEN',
+      effectiveStatus: 'GIVEN',
+      careTimezone: 'Asia/Kolkata',
       notes: 'Taken comfortably after breakfast with warm water.',
       proofStatus: 'REPORTED_NO_PHOTO',
     },
@@ -408,6 +438,8 @@ export async function seedDatabase() {
       scheduledAt: combineDateAndTime(yesterday, '20:30'),
       recordedAt: combineDateAndTime(yesterday, '20:42'),
       administrationStatus: 'NOT_GIVEN',
+      effectiveStatus: 'NOT_GIVEN',
+      careTimezone: 'Asia/Kolkata',
       reasonIfNotGiven: 'Patient felt mild nausea after dinner; family advised holding evening dose and monitoring.',
       notes: 'Reported to Priya Sharma by phone.',
       proofStatus: 'NEEDS_REVIEW',

@@ -10,6 +10,7 @@ import Select from '../../components/ui/Select.jsx';
 import Modal from '../../components/ui/Modal.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 const PROOF_LABELS = {
   PHOTO_CAPTURED: { label: 'Photo Captured', variant: 'success' },
@@ -18,7 +19,7 @@ const PROOF_LABELS = {
 };
 
 export const ProofHistory = ({ embedded = false }) => {
-  const { addToast } = useApp();
+  const { currentUser, activeFamilyId, addToast, syncVersion, careTimezone } = useApp();
   const [records, setRecords] = useState([]);
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,6 +33,7 @@ export const ProofHistory = ({ embedded = false }) => {
   const [auditForm, setAuditForm] = useState({
     actionType: 'CORRECTION',
     correctedStatus: '',
+    correctedReason: '',
     correctedNotes: '',
     reason: '',
   });
@@ -54,22 +56,29 @@ export const ProofHistory = ({ embedded = false }) => {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncVersion]);
 
   const filtered = useMemo(() => {
     return records.filter((r) => {
+      if (currentUser?.role === 'NURSE' && activeFamilyId && r.familyId !== activeFamilyId) {
+        return false;
+      }
       if (patientFilter && r.patientId !== patientFilter) return false;
       if (proofFilter && r.proofStatus !== proofFilter) return false;
-      if (statusFilter && r.administrationStatus !== statusFilter) return false;
+      if (statusFilter) {
+        const eff = r.effectiveStatus || r.administrationStatus;
+        if (r.administrationStatus !== statusFilter && eff !== statusFilter) return false;
+      }
       return true;
     });
-  }, [records, patientFilter, proofFilter, statusFilter]);
+  }, [records, patientFilter, proofFilter, statusFilter, currentUser?.role, activeFamilyId]);
 
   const handleOpenAudit = (rec) => {
     setAuditModalRecord(rec);
     setAuditForm({
       actionType: 'CORRECTION',
-      correctedStatus: rec.administrationStatus,
+      correctedStatus: rec.effectiveStatus || rec.administrationStatus,
+      correctedReason: '',
       correctedNotes: '',
       reason: '',
     });
@@ -87,10 +96,11 @@ export const ProofHistory = ({ embedded = false }) => {
       await api.post(`/medication-records/${auditModalRecord.id}/corrections`, {
         actionType: auditForm.actionType,
         correctedStatus: auditForm.correctedStatus || undefined,
+        correctedReason: auditForm.correctedReason.trim() || undefined,
         correctedNotes: auditForm.correctedNotes.trim() || undefined,
         reason: auditForm.reason.trim(),
       });
-      addToast('Audit event recorded. Original record preserved intact.', 'success');
+      addToast('Audit event recorded. Original record preserved and statistics reconciled.', 'success');
       setAuditModalRecord(null);
       await loadData();
     } catch (err) {
@@ -108,7 +118,7 @@ export const ProofHistory = ({ embedded = false }) => {
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Proof History</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Immutable medication administration records, supporting documentation photos, and audit events.
+            Immutable medication administration records, supporting documentation photos, and audit events ({careTimezone}).
           </p>
         </div>
       )}
@@ -117,7 +127,7 @@ export const ProofHistory = ({ embedded = false }) => {
         <AlertTriangle className="w-4 h-4 text-amber-700 flex-shrink-0" />
         <span>
           Supporting photographs provide visual documentation only and never verify ingestion. Original
-          records and timestamps are preserved permanently; corrections appear as separate audit entries.
+          records and timestamps are preserved permanently; corrections update effective status as separate audit entries.
         </span>
       </div>
 
@@ -171,6 +181,9 @@ export const ProofHistory = ({ embedded = false }) => {
               variant: 'neutral',
             };
             const attachment = rec.attachments?.[0];
+            const effectiveStatus = rec.effectiveStatus || rec.administrationStatus;
+            const hasCorrectionStatus = effectiveStatus !== rec.administrationStatus;
+            const recordTz = rec.careTimezone || rec.family?.careTimezone || careTimezone;
 
             return (
               <Card key={rec.id}>
@@ -181,8 +194,13 @@ export const ProofHistory = ({ embedded = false }) => {
                         {rec.medication?.name} ({rec.medication?.dosage})
                       </CardTitle>
                       <Badge variant={rec.administrationStatus === 'GIVEN' ? 'success' : 'danger'}>
-                        {rec.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'}
+                        Original: {rec.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'}
                       </Badge>
+                      {hasCorrectionStatus && (
+                        <Badge variant={effectiveStatus === 'GIVEN' ? 'success' : 'danger'}>
+                          Effective (Corrected): {effectiveStatus === 'GIVEN' ? 'Given' : 'Not Given'}
+                        </Badge>
+                      )}
                       <Badge variant={proofMeta.variant}>{proofMeta.label}</Badge>
                     </div>
                     <CardDescription className="mt-1">
@@ -203,24 +221,26 @@ export const ProofHistory = ({ embedded = false }) => {
                         View Photo
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={ClipboardEdit}
-                      onClick={() => handleOpenAudit(rec)}
-                    >
-                      Add Audit / Correction
-                    </Button>
+                    {currentUser?.role !== 'PATIENT' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={ClipboardEdit}
+                        onClick={() => handleOpenAudit(rec)}
+                      >
+                        Add Audit / Correction
+                      </Button>
+                    )}
                   </div>
                 </CardHeader>
 
                 <CardContent className="space-y-3 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-600">
                     <div>
-                      <strong>Scheduled Time:</strong> {new Date(rec.scheduledAt).toLocaleString()}
+                      <strong>Scheduled Time:</strong> {formatCareDateTime(rec.scheduledAt, recordTz)}
                     </div>
                     <div>
-                      <strong>Recorded Time:</strong> {new Date(rec.recordedAt).toLocaleString()}
+                      <strong>Recorded Time:</strong> {formatCareDateTime(rec.recordedAt, recordTz)}
                     </div>
                   </div>
 
@@ -236,12 +256,18 @@ export const ProofHistory = ({ embedded = false }) => {
                     </div>
                   )}
 
+                  {rec.cameraExceptionReason && (
+                    <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-amber-900">
+                      <strong>Camera Exception Logged:</strong> {rec.cameraExceptionReason}
+                    </div>
+                  )}
+
                   {attachment && (
                     <div className="flex items-center gap-2 text-emerald-700">
                       <Camera className="w-4 h-4" />
                       <span>
-                        Supporting photo attached ({attachment.originalName},{' '}
-                        {Math.round(attachment.fileSize / 1024)} KB) — documentation only.
+                        Supporting photo captured ({attachment.originalName},{' '}
+                        {Math.max(1, Math.round(attachment.fileSize / 1024))} KB) — documentation only.
                       </span>
                     </div>
                   )}
@@ -260,9 +286,10 @@ export const ProofHistory = ({ embedded = false }) => {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold">
                               [{a.actionType}] {a.actor?.name} ({a.actor?.role})
+                              {a.correctedStatus ? ` · Corrected Outcome: ${a.correctedStatus}` : ''}
                             </span>
                             <span className="text-slate-500">
-                              {new Date(a.createdAt).toLocaleString()}
+                              {formatCareDateTime(a.createdAt, recordTz)}
                             </span>
                           </div>
                           <div className="mt-0.5">{a.reason}</div>
@@ -296,7 +323,10 @@ export const ProofHistory = ({ embedded = false }) => {
             />
             <div className="text-xs text-slate-600">
               Recorded by {photoPreviewRecord.nurse?.name} on{' '}
-              {new Date(photoPreviewRecord.recordedAt).toLocaleString()}
+              {formatCareDateTime(
+                photoPreviewRecord.recordedAt,
+                photoPreviewRecord.careTimezone || careTimezone
+              )}
             </div>
           </div>
         )}
@@ -305,9 +335,9 @@ export const ProofHistory = ({ embedded = false }) => {
       {/* Audit Correction Modal */}
       <Modal
         isOpen={Boolean(auditModalRecord)}
-        onClose={() => setAuditModalRecord(null)}
+        onClose={() => !savingAudit && setAuditModalRecord(null)}
         title="Add Audit Correction / Review Event"
-        subtitle="Original record values remain preserved; this appends a timestamped audit entry"
+        subtitle="Original record values remain preserved; corrections update effective status and reconcile dashboards"
       >
         <form onSubmit={handleSubmitAudit} className="space-y-4">
           <Select
@@ -320,7 +350,7 @@ export const ProofHistory = ({ embedded = false }) => {
             ]}
           />
           <Select
-            label="Corrected Outcome Reference (Optional)"
+            label="Authoritative Effective Outcome"
             value={auditForm.correctedStatus}
             onChange={(e) => setAuditForm({ ...auditForm, correctedStatus: e.target.value })}
             options={[
@@ -344,7 +374,7 @@ export const ProofHistory = ({ embedded = false }) => {
             placeholder="Enter clarifying details"
           />
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setAuditModalRecord(null)}>
+            <Button variant="secondary" disabled={savingAudit} onClick={() => setAuditModalRecord(null)}>
               Cancel
             </Button>
             <Button type="submit" disabled={savingAudit}>

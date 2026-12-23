@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../../hooks/useApp.js';
 import api from '../../services/apiClient.js';
@@ -20,29 +20,27 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../..
 import Button from '../../components/ui/Button.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 export const Dashboard = () => {
-  const { currentUser, addToast } = useApp();
+  const { currentUser, addToast, syncVersion, careTimezone } = useApp();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let active = true;
-    const loadDashboard = async () => {
-      try {
-        const res = await api.get('/dashboard');
-        if (active) setData(res.data);
-      } catch (err) {
-        if (active) addToast(err.message || 'Failed to load dashboard summary', 'error');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    loadDashboard();
-    return () => {
-      active = false;
-    };
+  const loadDashboard = useCallback(async () => {
+    try {
+      const res = await api.get('/dashboard');
+      setData(res.data);
+    } catch (err) {
+      addToast(err.message || 'Failed to load dashboard summary', 'error');
+    } finally {
+      setLoading(false);
+    }
   }, [addToast]);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard, syncVersion]);
 
   if (loading) {
     return <LoadingSpinner label="Loading care dashboard..." />;
@@ -50,6 +48,7 @@ export const Dashboard = () => {
 
   const stats = data?.stats || {};
   const role = currentUser?.role;
+  const tz = data?.careTimezone || careTimezone;
 
   // ==================== PATIENT SIMPLIFIED DASHBOARD ====================
   if (role === 'PATIENT') {
@@ -61,7 +60,7 @@ export const Dashboard = () => {
             Welcome, {currentUser?.name}
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Your daily medicines, care schedule, and upcoming doctor visits at a glance.
+            Your daily medicines, care schedule, and upcoming doctor visits at a glance ({tz}).
           </p>
         </div>
 
@@ -175,7 +174,7 @@ export const Dashboard = () => {
                   <div key={log.id} className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs">
                     <div className="font-medium text-slate-800">{log.summary}</div>
                     <div className="text-slate-500 mt-1">
-                      {new Date(log.createdAt).toLocaleString()}
+                      {formatCareDateTime(log.createdAt, tz)}
                     </div>
                   </div>
                 ))
@@ -191,6 +190,12 @@ export const Dashboard = () => {
 
   // ==================== NURSE & FAMILY MEMBER DASHBOARD ====================
   const isNurse = role === 'NURSE';
+  const attentionSchedules = [
+    ...(data?.overdueSchedules || []),
+    ...(data?.dueSchedules || []).filter(
+      (s) => !(data?.overdueSchedules || []).some((o) => o.id === s.id)
+    ),
+  ];
 
   return (
     <div className="space-y-6">
@@ -223,7 +228,7 @@ export const Dashboard = () => {
         </div>
       </div>
 
-      {/* Stat Cards */}
+      {/* Stat Cards (Derived from authoritative DB aggregates, never preview list slices) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
           title={isNurse ? 'Assigned Families' : 'Total Family Members'}
@@ -237,20 +242,30 @@ export const Dashboard = () => {
           iconBg="bg-blue-50 text-blue-700"
         />
         <StatCard
-          title={isNurse ? 'Patients Under Care' : 'Medication Alerts'}
-          value={isNurse ? stats.patientsCount ?? 0 : (stats.dueDosesCount ?? 0) + (stats.missedOrOverdueCount ?? 0)}
+          title={isNurse ? 'Patients Under Care' : '30-Day Adherence'}
+          value={
+            isNurse
+              ? stats.patientsCount ?? 0
+              : stats.adherenceDisplay || 'N/A'
+          }
           subtitle={
             isNurse
               ? `${stats.upcomingCareTasksCount ?? 0} upcoming care tasks`
-              : `${stats.missedOrOverdueCount ?? 0} overdue doses today`
+              : stats.adherenceDenominator > 0
+              ? `${stats.adherenceNumerator}/${stats.adherenceDenominator} applicable doses`
+              : 'No applicable doses in period'
           }
           icon={isNurse ? UserCheck : AlertTriangle}
           iconBg={isNurse ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}
         />
         <StatCard
-          title="Doses Due Today"
-          value={stats.dueDosesCount ?? 0}
-          badgeText={stats.missedOrOverdueCount > 0 ? `${stats.missedOrOverdueCount} overdue` : 'On track'}
+          title="Doses Due & Overdue"
+          value={(stats.dueDosesCount ?? 0) + (stats.priorDayOverdueCount ?? 0)}
+          badgeText={
+            stats.missedOrOverdueCount > 0
+              ? `${stats.missedOrOverdueCount} overdue`
+              : 'On track'
+          }
           badgeVariant={stats.missedOrOverdueCount > 0 ? 'danger' : 'success'}
           icon={CalendarClock}
           iconBg="bg-indigo-50 text-indigo-700"
@@ -269,21 +284,23 @@ export const Dashboard = () => {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Medication Due & Alerts */}
+        {/* Medication Due & Overdue Alerts (including prior-day unresolved doses) */}
         <Card>
           <CardHeader>
             <div>
               <CardTitle>Medication Due & Overdue Alerts</CardTitle>
-              <CardDescription>Today&apos;s scheduled doses requiring attention</CardDescription>
+              <CardDescription>
+                Today&apos;s scheduled doses and unresolved overdue items ({tz})
+              </CardDescription>
             </div>
             <Link to="/medications" className="text-xs font-semibold text-blue-700 hover:underline flex items-center gap-1">
               Open Medications <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </CardHeader>
           <CardContent className="space-y-3">
-            {data?.dueSchedules?.length ? (
-              data.dueSchedules.slice(0, 5).map((sched) => {
-                const isOverdue = data.overdueSchedules?.some((o) => o.id === sched.id);
+            {attentionSchedules.length ? (
+              attentionSchedules.slice(0, 6).map((sched) => {
+                const isOverdue = sched.isOverdue;
                 return (
                   <div
                     key={sched.id}
@@ -294,17 +311,17 @@ export const Dashboard = () => {
                         {sched.patient?.fullName} — {sched.medication?.name} ({sched.medication?.dosage})
                       </div>
                       <div className="text-xs text-slate-500">
-                        {sched.scheduledTime} · {sched.medication?.timingInstruction} · {sched.family?.familyName}
+                        {sched.scheduledDate} {sched.scheduledTime} · {sched.medication?.timingInstruction} · {sched.family?.familyName}
                       </div>
                     </div>
                     <Badge variant={isOverdue ? 'danger' : 'warning'}>
-                      {isOverdue ? 'Overdue' : 'Due Today'}
+                      {isOverdue ? 'Overdue' : sched.displayStatus === 'AVAILABLE' ? 'Available' : 'Due Today'}
                     </Badge>
                   </div>
                 );
               })
             ) : (
-              <EmptyState title="All scheduled doses handled" description="No pending doses left for today." />
+              <EmptyState title="All scheduled doses handled" description="No pending or overdue doses." />
             )}
           </CardContent>
         </Card>
@@ -328,24 +345,27 @@ export const Dashboard = () => {
           </CardHeader>
           <CardContent className="space-y-3">
             {data?.recentMedicationRecords?.length ? (
-              data.recentMedicationRecords.slice(0, 5).map((rec) => (
-                <div
-                  key={rec.id}
-                  className="p-3 rounded-md border border-slate-200 flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">
-                      {rec.patient?.fullName} — {rec.medication?.name}
+              data.recentMedicationRecords.slice(0, 5).map((rec) => {
+                const effective = rec.effectiveStatus || rec.administrationStatus;
+                return (
+                  <div
+                    key={rec.id}
+                    className="p-3 rounded-md border border-slate-200 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        {rec.patient?.fullName} — {rec.medication?.name}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        By {rec.nurse?.name} · {formatCareDateTime(rec.recordedAt, rec.careTimezone || tz)}
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500">
-                      By {rec.nurse?.name} · {new Date(rec.recordedAt).toLocaleString()}
-                    </div>
+                    <Badge variant={effective === 'GIVEN' ? 'success' : 'danger'}>
+                      {effective === 'GIVEN' ? 'Given' : 'Not Given'}
+                    </Badge>
                   </div>
-                  <Badge variant={rec.administrationStatus === 'GIVEN' ? 'success' : 'danger'}>
-                    {rec.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'}
-                  </Badge>
-                </div>
-              ))
+                );
+              })
             ) : (
               <EmptyState title="No medication records yet" description="Recorded administrations will appear here." />
             )}

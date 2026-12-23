@@ -17,7 +17,14 @@ export function setOnUnauthorized(handler) {
 }
 
 export async function apiRequest(path, options = {}) {
-  const { method = 'GET', body, headers = {}, skipAuthRedirect = false } = options;
+  const {
+    method = 'GET',
+    body,
+    headers = {},
+    skipAuthRedirect = false,
+    timeoutMs = 15000,
+    retries = method === 'GET' ? 1 : 0,
+  } = options;
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
 
   const fetchHeaders = { ...headers };
@@ -25,45 +32,76 @@ export async function apiRequest(path, options = {}) {
     fetchHeaders['Content-Type'] = 'application/json';
   }
 
-  let response;
-  try {
-    response = await fetch(`${API_BASE}${path}`, {
-      method,
-      credentials: 'include',
-      headers: fetchHeaders,
-      body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new ApiError(
-      'Unable to reach the server. Please verify your connection and that the backend is running.',
-      0,
-      'NETWORK_ERROR'
-    );
-  }
+  let attempt = 0;
+  let lastErr = null;
 
-  let payload = null;
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
-    payload = await response.json().catch(() => null);
-  }
+  while (attempt <= retries) {
+    attempt += 1;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+      ? setTimeout(() => {
+          controller.abort();
+        }, timeoutMs)
+      : null;
 
-  if (!response.ok) {
-    if (response.status === 401 && !skipAuthRedirect && onUnauthorizedHandler) {
-      onUnauthorizedHandler();
+    let response;
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        method,
+        credentials: 'include',
+        headers: fetchHeaders,
+        body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller?.signal,
+      });
+    } catch (err) {
+      if (timeoutId) clearTimeout(timeoutId);
+      const isTimeout = err?.name === 'AbortError';
+      lastErr = new ApiError(
+        isTimeout
+          ? 'The server took too long to respond (request timed out). Your unsaved changes were kept — please retry.'
+          : 'Unable to reach the server. Please verify your internet connection and that the backend is running.',
+        0,
+        isTimeout ? 'TIMEOUT_ERROR' : 'NETWORK_ERROR'
+      );
+      if (attempt <= retries && method === 'GET') {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
-    const message =
-      payload?.error?.message ||
-      payload?.message ||
-      `Request failed with status ${response.status}`;
-    throw new ApiError(
-      message,
-      response.status,
-      payload?.error?.code || 'API_ERROR',
-      payload?.error?.details || null
-    );
+
+    let payload = null;
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      payload = await response.json().catch(() => null);
+    }
+
+    if (!response.ok) {
+      if (response.status >= 500 && attempt <= retries && method === 'GET') {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (response.status === 401 && !skipAuthRedirect && onUnauthorizedHandler) {
+        onUnauthorizedHandler();
+      }
+      const message =
+        payload?.error?.message ||
+        payload?.message ||
+        `Request failed with status ${response.status}`;
+      throw new ApiError(
+        message,
+        response.status,
+        payload?.error?.code || 'API_ERROR',
+        payload?.error?.details || null
+      );
+    }
+
+    return payload;
   }
 
-  return payload;
+  throw lastErr;
 }
 
 export const api = {

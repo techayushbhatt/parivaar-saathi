@@ -27,43 +27,43 @@ const ROLE_LABELS = {
 };
 
 export const Sidebar = ({ isOpen, onClose }) => {
-  const { currentUser, logout, unreadCount } = useApp();
+  const { currentUser, logout, unreadCount, t } = useApp();
   const navigate = useNavigate();
   const role = currentUser?.role;
 
   const menusByRole = {
     NURSE: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/my-families', label: 'My Families', icon: Users },
-      { to: '/care-schedule', label: 'Care Schedule', icon: CalendarClock },
-      { to: '/medications', label: 'Medications', icon: Pill },
-      { to: '/appointments', label: 'Appointments', icon: Calendar },
-      { to: '/proof-history', label: 'Proof History', icon: FileCheck2 },
-      { to: '/activity-history', label: 'Activity History', icon: History },
-      { to: '/messages-reports', label: 'Messages', icon: MessagesSquare },
-      { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount > 0 ? String(unreadCount) : null },
-      { to: '/settings', label: 'Settings', icon: Settings },
+      { to: '/', label: t('nav_dashboard', 'Dashboard'), icon: LayoutDashboard },
+      { to: '/my-families', label: t('nav_my_families', 'My Families'), icon: Users },
+      { to: '/care-schedule', label: t('nav_care_schedule', 'Care Schedule'), icon: CalendarClock },
+      { to: '/medications', label: t('nav_medications', 'Medications'), icon: Pill },
+      { to: '/appointments', label: t('nav_appointments', 'Appointments'), icon: Calendar },
+      { to: '/proof-history', label: t('nav_proof_history', 'Proof History'), icon: FileCheck2 },
+      { to: '/activity-history', label: t('nav_activity_history', 'Activity History'), icon: History },
+      { to: '/messages-reports', label: t('nav_messages', 'Messages'), icon: MessagesSquare },
+      { to: '/notifications', label: t('nav_notifications', 'Notifications'), icon: Bell, badge: unreadCount > 0 ? String(unreadCount) : null },
+      { to: '/settings', label: t('nav_settings', 'Settings'), icon: Settings },
     ],
     FAMILY_MEMBER: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/my-family', label: 'My Family', icon: Users },
-      { to: '/care-team', label: 'Care Team / Nurse', icon: Stethoscope },
-      { to: '/medications', label: 'Medications', icon: Pill },
-      { to: '/appointments', label: 'Appointments', icon: Calendar },
-      { to: '/medicine-orders', label: 'Medicine Orders', icon: ShoppingBag },
-      { to: '/history', label: 'Care & Proof History', icon: ShieldCheck },
-      { to: '/reminders-complaints', label: 'Reminders & Complaints', icon: MessageSquareWarning },
-      { to: '/messages-reports', label: 'Messages & Reports', icon: MessagesSquare },
-      { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount > 0 ? String(unreadCount) : null },
-      { to: '/settings', label: 'Settings', icon: Settings },
+      { to: '/', label: t('nav_dashboard', 'Dashboard'), icon: LayoutDashboard },
+      { to: '/my-family', label: t('nav_my_family', 'My Family'), icon: Users },
+      { to: '/care-team', label: t('nav_care_team', 'Care Team / Nurse'), icon: Stethoscope },
+      { to: '/medications', label: t('nav_medications', 'Medications'), icon: Pill },
+      { to: '/appointments', label: t('nav_appointments', 'Appointments'), icon: Calendar },
+      { to: '/medicine-orders', label: t('nav_medicine_orders', 'Medicine Orders'), icon: ShoppingBag },
+      { to: '/history', label: t('nav_care_proof_history', 'Care & Proof History'), icon: ShieldCheck },
+      { to: '/reminders-complaints', label: t('nav_reminders_complaints', 'Reminders & Complaints'), icon: MessageSquareWarning },
+      { to: '/messages-reports', label: t('nav_messages_reports', 'Messages & Reports'), icon: MessagesSquare },
+      { to: '/notifications', label: t('nav_notifications', 'Notifications'), icon: Bell, badge: unreadCount > 0 ? String(unreadCount) : null },
+      { to: '/settings', label: t('nav_settings', 'Settings'), icon: Settings },
     ],
     PATIENT: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/medications', label: 'Medications', icon: Pill },
-      { to: '/care-schedule', label: 'Care Schedule', icon: CalendarClock },
-      { to: '/appointments', label: 'Appointments', icon: Calendar },
-      { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount > 0 ? String(unreadCount) : null },
-      { to: '/settings', label: 'Settings', icon: Settings },
+      { to: '/', label: t('nav_dashboard', 'Dashboard'), icon: LayoutDashboard },
+      { to: '/medications', label: t('nav_medications', 'Medications'), icon: Pill },
+      { to: '/care-schedule', label: t('nav_care_schedule', 'Care Schedule'), icon: CalendarClock },
+      { to: '/appointments', label: t('nav_appointments', 'Appointments'), icon: Calendar },
+      { to: '/notifications', label: t('nav_notifications', 'Notifications'), icon: Bell, badge: unreadCount > 0 ? String(unreadCount) : null },
+      { to: '/settings', label: t('nav_settings', 'Settings'), icon: Settings },
     ],
   };
 
@@ -151,7 +151,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
             className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-xs font-medium text-rose-300 hover:bg-rose-950/50 hover:text-rose-200 transition-colors mt-2"
           >
             <LogOut className="w-4 h-4 flex-shrink-0" />
-            <span>Logout</span>
+            <span>{t('nav_logout', 'Logout')}</span>
           </button>
         </nav>
 

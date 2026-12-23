@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../hooks/useApp.js';
 import api from '../../services/apiClient.js';
-import { CalendarDays, List, Plus, CheckCircle2, PlayCircle, Eye } from 'lucide-react';
+import { CalendarDays, CalendarRange, List, Plus, CheckCircle2, PlayCircle, Eye, Edit3, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Badge from '../../components/ui/Badge.jsx';
@@ -10,9 +10,10 @@ import Select from '../../components/ui/Select.jsx';
 import Modal from '../../components/ui/Modal.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { getTodayCareDateString } from '../../utils/dates.js';
 
 export const CareSchedule = () => {
-  const { currentUser, addToast } = useApp();
+  const { currentUser, activeFamilyId, addToast, syncVersion, careTimezone } = useApp();
   const isNurse = currentUser?.role === 'NURSE';
   const canEdit = isNurse || currentUser?.role === 'FAMILY_MEMBER';
 
@@ -21,8 +22,10 @@ export const CareSchedule = () => {
   const [families, setFamilies] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const [viewMode, setViewMode] = useState('list'); // 'list' | 'calendar'
-  const [familyFilter, setFamilyFilter] = useState('');
+  const [viewMode, setViewMode] = useState('list'); // 'list' | 'agenda' | 'calendar'
+  const [calendarMonth, setCalendarMonth] = useState(() => getTodayCareDateString().slice(0, 7));
+  const [familyFilter, setFamilyFilter] = useState(activeFamilyId || '');
+  const [editingTask, setEditingTask] = useState(null);
   const [patientFilter, setPatientFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
@@ -34,7 +37,7 @@ export const CareSchedule = () => {
     title: '',
     category: 'Vital Check',
     description: '',
-    scheduledDate: new Date().toISOString().split('T')[0],
+    scheduledDate: getTodayCareDateString(),
     scheduledTime: '09:00',
     priority: 'MEDIUM',
   });
@@ -50,19 +53,23 @@ export const CareSchedule = () => {
       const pats = patRes.data?.patients || [];
       setPatients(pats);
       setFamilies(famRes.data?.families || []);
-      if (pats[0] && !form.patientId) {
-        setForm((prev) => ({ ...prev, patientId: pats[0].id }));
+      if (pats[0]) {
+        setForm((prev) => (prev.patientId ? prev : { ...prev, patientId: pats[0].id }));
       }
     } catch (err) {
       addToast(err.message || 'Failed to load care schedule', 'error');
     } finally {
       setLoading(false);
     }
-  }, [addToast, form.patientId]);
+  }, [addToast]);
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncVersion]);
+
+  useEffect(() => {
+    if (isNurse) setFamilyFilter(activeFamilyId || '');
+  }, [activeFamilyId, isNurse]);
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
@@ -87,14 +94,41 @@ export const CareSchedule = () => {
   const handleCreateTask = async (e) => {
     e.preventDefault();
     try {
-      await api.post('/care-tasks', form);
-      addToast('Care task scheduled.', 'success');
+      if (editingTask) {
+        await api.patch(`/care-tasks/${editingTask.id}`, {
+          title: form.title,
+          category: form.category,
+          priority: form.priority,
+          scheduledDate: form.scheduledDate,
+          scheduledTime: form.scheduledTime,
+          description: form.description,
+        });
+        addToast('Care task updated.', 'success');
+      } else {
+        await api.post('/care-tasks', form);
+        addToast('Care task scheduled.', 'success');
+      }
       setShowCreateModal(false);
+      setEditingTask(null);
       setForm((prev) => ({ ...prev, title: '', description: '' }));
       await loadData();
     } catch (err) {
-      addToast(err.message || 'Failed to schedule care task', 'error');
+      addToast(err.message || 'Failed to save care task', 'error');
     }
+  };
+
+  const openEditTask = (task) => {
+    setEditingTask(task);
+    setForm({
+      patientId: task.patientId,
+      title: task.title,
+      category: task.category || 'General Care',
+      description: task.description || '',
+      scheduledDate: task.scheduledDate,
+      scheduledTime: task.scheduledTime || '09:00',
+      priority: task.priority || 'MEDIUM',
+    });
+    setShowCreateModal(true);
   };
 
   const handleUpdateStatus = async (taskId, status) => {
@@ -142,14 +176,29 @@ export const CareSchedule = () => {
           </Button>
           <Button
             size="sm"
+            variant={viewMode === 'agenda' ? 'primary' : 'secondary'}
+            icon={CalendarRange}
+            onClick={() => setViewMode('agenda')}
+          >
+            Agenda View
+          </Button>
+          <Button
+            size="sm"
             variant={viewMode === 'calendar' ? 'primary' : 'secondary'}
             icon={CalendarDays}
             onClick={() => setViewMode('calendar')}
           >
-            Calendar View
+            Calendar Grid
           </Button>
           {canEdit && (
-            <Button icon={Plus} onClick={() => setShowCreateModal(true)}>
+            <Button
+              icon={Plus}
+              onClick={() => {
+                setEditingTask(null);
+                setForm((prev) => ({ ...prev, title: '', description: '' }));
+                setShowCreateModal(true);
+              }}
+            >
               Add Care Task
             </Button>
           )}
@@ -231,6 +280,16 @@ export const CareSchedule = () => {
                   >
                     Details
                   </Button>
+                  {canEdit && task.status !== 'COMPLETED' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={Edit3}
+                      onClick={() => openEditTask(task)}
+                    >
+                      Edit
+                    </Button>
+                  )}
                   {canEdit && task.status === 'PENDING' && (
                     <Button
                       size="sm"
@@ -256,6 +315,94 @@ export const CareSchedule = () => {
             </Card>
           ))}
         </div>
+      ) : viewMode === 'calendar' ? (
+        (() => {
+          const [cy, cm] = calendarMonth.split('-').map(Number);
+          const firstDayIdx = new Date(Date.UTC(cy, cm - 1, 1)).getUTCDay();
+          const daysInMonth = new Date(Date.UTC(cy, cm, 0)).getUTCDate();
+          const monthLabel = new Intl.DateTimeFormat('en-IN', {
+            month: 'long',
+            year: 'numeric',
+            timeZone: 'UTC',
+          }).format(new Date(Date.UTC(cy, cm - 1, 1)));
+          const shiftMonth = (delta) => {
+            const dt = new Date(Date.UTC(cy, cm - 1 + delta, 1));
+            setCalendarMonth(
+              `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`
+            );
+          };
+          const cells = [];
+          for (let i = 0; i < firstDayIdx; i += 1) cells.push(null);
+          for (let d = 1; d <= daysInMonth; d += 1) {
+            const dateKey = `${calendarMonth}-${String(d).padStart(2, '0')}`;
+            cells.push({
+              day: d,
+              dateKey,
+              tasks: filteredTasks.filter((t) => t.scheduledDate === dateKey),
+            });
+          }
+          const todayKey = getTodayCareDateString(careTimezone);
+
+          return (
+            <Card>
+              <CardHeader className="flex-wrap gap-2">
+                <CardTitle className="text-base">{monthLabel}</CardTitle>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="secondary" icon={ChevronLeft} onClick={() => shiftMonth(-1)}>
+                    Prev
+                  </Button>
+                  <Button size="sm" variant="secondary" icon={ChevronRight} onClick={() => shiftMonth(1)}>
+                    Next
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-slate-500 pb-2">
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                    <div key={d}>{d}</div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {cells.map((cell, idx) =>
+                    cell ? (
+                      <div
+                        key={cell.dateKey}
+                        className={`min-h-[82px] p-1.5 rounded border text-xs ${
+                          cell.dateKey === todayKey
+                            ? 'border-blue-500 bg-blue-50/40'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="font-semibold text-[11px] text-slate-700 mb-1">
+                          {cell.day}
+                        </div>
+                        <div className="space-y-1">
+                          {cell.tasks.slice(0, 3).map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setDetailTask(t)}
+                              className="w-full text-left truncate px-1.5 py-0.5 rounded bg-blue-100 text-blue-900 text-[10px] font-medium hover:bg-blue-200"
+                            >
+                              {t.scheduledTime || ''} {t.title}
+                            </button>
+                          ))}
+                          {cell.tasks.length > 3 && (
+                            <div className="text-[10px] text-slate-500">
+                              +{cell.tasks.length - 3} more
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div key={`empty-${idx}`} className="min-h-[82px] rounded bg-slate-50/50" />
+                    )
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })()
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {groupedByDate.map(([dateStr, items]) => (
@@ -313,21 +460,26 @@ export const CareSchedule = () => {
         )}
       </Modal>
 
-      {/* Create Care Task Modal */}
+      {/* Create / Edit Care Task Modal */}
       {canEdit && (
         <Modal
           isOpen={showCreateModal}
-          onClose={() => setShowCreateModal(false)}
-          title="Schedule Care Task"
+          onClose={() => {
+            setShowCreateModal(false);
+            setEditingTask(null);
+          }}
+          title={editingTask ? 'Edit Care Task' : 'Schedule Care Task'}
         >
           <form onSubmit={handleCreateTask} className="space-y-4">
-            <Select
-              label="Patient"
-              required
-              value={form.patientId}
-              onChange={(e) => setForm({ ...form, patientId: e.target.value })}
-              options={patients.map((p) => ({ value: p.id, label: p.fullName }))}
-            />
+            {!editingTask && (
+              <Select
+                label="Patient"
+                required
+                value={form.patientId}
+                onChange={(e) => setForm({ ...form, patientId: e.target.value })}
+                options={patients.map((p) => ({ value: p.id, label: p.fullName }))}
+              />
+            )}
             <Input
               label="Task Title"
               name="title"
@@ -372,8 +524,16 @@ export const CareSchedule = () => {
               placeholder="Enter instructions for caregiver"
             />
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setShowCreateModal(false)}>Cancel</Button>
-              <Button type="submit">Schedule Task</Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setShowCreateModal(false);
+                  setEditingTask(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit">{editingTask ? 'Save Changes' : 'Schedule Task'}</Button>
             </div>
           </form>
         </Modal>

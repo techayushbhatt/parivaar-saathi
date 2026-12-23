@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useApp } from '../../hooks/useApp.js';
 import api from '../../services/apiClient.js';
-import { Edit3, HeartPulse, Pill, History, Calendar, FileBarChart2, Stethoscope } from 'lucide-react';
+import { Edit3, HeartPulse, Pill, History, Calendar, FileBarChart2, Stethoscope, Activity, Plus } from 'lucide-react';
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Badge from '../../components/ui/Badge.jsx';
@@ -10,6 +11,7 @@ import Input from '../../components/ui/Input.jsx';
 import Modal from '../../components/ui/Modal.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 const TABS = [
   { key: 'overview', label: 'Overview', icon: HeartPulse },
@@ -18,13 +20,15 @@ const TABS = [
   { key: 'history', label: 'Care History', icon: History },
   { key: 'appointments', label: 'Appointments', icon: Calendar },
   { key: 'reports', label: 'Reports', icon: FileBarChart2 },
+  { key: 'vitals', label: 'Vitals', icon: Activity },
   { key: 'careTeam', label: 'Care Team', icon: Stethoscope },
 ];
 
 export const PatientProfile = () => {
   const { id } = useParams();
-  const { currentUser, addToast } = useApp();
+  const { currentUser, addToast, syncVersion, careTimezone } = useApp();
   const [patient, setPatient] = useState(null);
+  const [reportPeriod, setReportPeriod] = useState('30d');
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
 
@@ -32,9 +36,21 @@ export const PatientProfile = () => {
   const [editForm, setEditForm] = useState({});
   const [saving, setSaving] = useState(false);
 
+  const [showVitalModal, setShowVitalModal] = useState(false);
+  const [vitalForm, setVitalForm] = useState({
+    systolicBp: '',
+    diastolicBp: '',
+    bloodSugar: '',
+    pulseRate: '',
+    temperatureF: '',
+    spo2: '',
+    notes: '',
+  });
+  const [savingVital, setSavingVital] = useState(false);
+
   const loadPatient = useCallback(async () => {
     try {
-      const res = await api.get(`/patients/${id}`);
+      const res = await api.get(`/patients/${id}?period=${reportPeriod}`);
       const p = res.data.patient;
       setPatient(p);
       setEditForm({
@@ -56,7 +72,7 @@ export const PatientProfile = () => {
 
   useEffect(() => {
     loadPatient();
-  }, [loadPatient]);
+  }, [loadPatient, syncVersion]);
 
   const handleSaveEdit = async (e) => {
     e.preventDefault();
@@ -83,13 +99,46 @@ export const PatientProfile = () => {
     }
   };
 
+  const handleSaveVital = async (e) => {
+    e.preventDefault();
+    setSavingVital(true);
+    try {
+      await api.post('/vitals', {
+        patientId: id,
+        systolicBp: vitalForm.systolicBp ? Number(vitalForm.systolicBp) : null,
+        diastolicBp: vitalForm.diastolicBp ? Number(vitalForm.diastolicBp) : null,
+        bloodSugar: vitalForm.bloodSugar ? Number(vitalForm.bloodSugar) : null,
+        pulseRate: vitalForm.pulseRate ? Number(vitalForm.pulseRate) : null,
+        temperatureF: vitalForm.temperatureF ? Number(vitalForm.temperatureF) : null,
+        spo2: vitalForm.spo2 ? Number(vitalForm.spo2) : null,
+        notes: vitalForm.notes,
+      });
+      addToast('Patient vital readings recorded.', 'success');
+      setShowVitalModal(false);
+      setVitalForm({
+        systolicBp: '',
+        diastolicBp: '',
+        bloodSugar: '',
+        pulseRate: '',
+        temperatureF: '',
+        spo2: '',
+        notes: '',
+      });
+      await loadPatient();
+    } catch (err) {
+      addToast(err.message || 'Failed to record vitals', 'error');
+    } finally {
+      setSavingVital(false);
+    }
+  };
+
   if (loading) return <LoadingSpinner label="Loading patient profile..." />;
   if (!patient) return <EmptyState title="Patient unavailable" description="You may not have permission to view this patient." />;
 
-  const totalDoses = patient.medicationRecords?.length || 0;
-  const givenDoses =
-    patient.medicationRecords?.filter((r) => r.administrationStatus === 'GIVEN').length || 0;
-  const adherenceRate = totalDoses > 0 ? Math.round((givenDoses / totalDoses) * 100) : 100;
+  const adherenceSummary = patient.adherenceSummary || {};
+  const totalDoses = adherenceSummary.denominator ?? 0;
+  const givenDoses = adherenceSummary.numerator ?? 0;
+  const adherenceDisplay = adherenceSummary.adherenceDisplay || 'N/A';
 
   return (
     <div className="space-y-6">
@@ -146,7 +195,10 @@ export const PatientProfile = () => {
             <CardHeader><CardTitle>Quick Care Summary</CardTitle></CardHeader>
             <CardContent className="space-y-2 text-xs">
               <div><strong>Active Medications:</strong> {patient.medications?.filter((m) => m.isActive).length || 0}</div>
-              <div><strong>Recorded Doses:</strong> {totalDoses} ({adherenceRate}% Given)</div>
+              <div>
+                <strong>Adherence ({adherenceSummary.period || 'Last 30 days'}):</strong>{' '}
+                {adherenceDisplay} ({givenDoses}/{totalDoses} applicable doses)
+              </div>
               <div><strong>Appointments:</strong> {patient.appointments?.length || 0}</div>
               <div><strong>Care Tasks:</strong> {patient.careTasks?.length || 0}</div>
             </CardContent>
@@ -217,24 +269,36 @@ export const PatientProfile = () => {
           <CardHeader><CardTitle>Medication & Care History</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             {patient.medicationRecords?.length ? (
-              patient.medicationRecords.map((rec) => (
-                <div key={rec.id} className="p-3 rounded border border-slate-200 text-xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-900">
-                      {rec.medication?.name} ({rec.medication?.dosage})
-                    </span>
-                    <Badge variant={rec.administrationStatus === 'GIVEN' ? 'success' : 'danger'}>
-                      {rec.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'}
-                    </Badge>
+              patient.medicationRecords.map((rec) => {
+                const eff = rec.effectiveStatus || rec.administrationStatus;
+                return (
+                  <div key={rec.id} className="p-3 rounded border border-slate-200 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        {rec.medication?.name} ({rec.medication?.dosage})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant={rec.administrationStatus === 'GIVEN' ? 'success' : 'danger'}>
+                          Original: {rec.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'}
+                        </Badge>
+                        {eff !== rec.administrationStatus && (
+                          <Badge variant={eff === 'GIVEN' ? 'success' : 'danger'}>
+                            Effective: {eff === 'GIVEN' ? 'Given' : 'Not Given'}
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-slate-500">
+                      Recorded by {rec.nurse?.name} on{' '}
+                      {formatCareDateTime(rec.recordedAt, rec.careTimezone || careTimezone)} · Proof:{' '}
+                      {rec.proofStatus}
+                    </div>
+                    {rec.reasonIfNotGiven && (
+                      <div className="text-rose-700">Reason: {rec.reasonIfNotGiven}</div>
+                    )}
                   </div>
-                  <div className="text-slate-500">
-                    Recorded by {rec.nurse?.name} on {new Date(rec.recordedAt).toLocaleString()} · Proof: {rec.proofStatus}
-                  </div>
-                  {rec.reasonIfNotGiven && (
-                    <div className="text-rose-700">Reason: {rec.reasonIfNotGiven}</div>
-                  )}
-                </div>
-              ))
+                );
+              })
             ) : (
               <EmptyState title="No care history yet" description="Medication administrations and care updates will appear here." />
             )}
@@ -267,27 +331,117 @@ export const PatientProfile = () => {
 
       {activeTab === 'reports' && (
         <Card>
-          <CardHeader><CardTitle>Patient Care & Adherence Report</CardTitle></CardHeader>
-          <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-            <div className="p-4 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 uppercase font-semibold">Medication Adherence</div>
-              <div className="text-2xl font-bold text-slate-900 mt-1">{adherenceRate}%</div>
-              <div className="text-slate-500 mt-1">{givenDoses} of {totalDoses} recorded doses given</div>
+          <CardHeader className="flex-wrap gap-2">
+            <CardTitle>
+              Patient Care & Adherence Report ({adherenceSummary.period || 'Last 30 days'})
+            </CardTitle>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: '7d', label: '7 Days' },
+                { key: '30d', label: '30 Days' },
+                { key: '90d', label: '90 Days' },
+                { key: 'all', label: 'All Time' },
+              ].map((p) => (
+                <Button
+                  key={p.key}
+                  size="sm"
+                  variant={reportPeriod === p.key ? 'primary' : 'secondary'}
+                  onClick={() => setReportPeriod(p.key)}
+                >
+                  {p.label}
+                </Button>
+              ))}
             </div>
-            <div className="p-4 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 uppercase font-semibold">Care Tasks Completed</div>
-              <div className="text-2xl font-bold text-slate-900 mt-1">
-                {patient.careTasks?.filter((t) => t.status === 'COMPLETED').length || 0}
+          </CardHeader>
+          <CardContent className="space-y-6 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-4 rounded bg-slate-50 border border-slate-200">
+                <div className="text-slate-500 uppercase font-semibold">Medication Adherence</div>
+                <div className="text-2xl font-bold text-slate-900 mt-1">{adherenceDisplay}</div>
+                <div className="text-slate-500 mt-1">
+                  {totalDoses > 0
+                    ? `${givenDoses} of ${totalDoses} applicable doses given (${adherenceSummary.breakdown?.unresolvedOverdueCount || 0} overdue/missed)`
+                    : 'No applicable doses recorded in period'}
+                </div>
               </div>
-              <div className="text-slate-500 mt-1">Out of {patient.careTasks?.length || 0} total tasks</div>
-            </div>
-            <div className="p-4 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 uppercase font-semibold">Upcoming Visits</div>
-              <div className="text-2xl font-bold text-slate-900 mt-1">
-                {patient.appointments?.filter((a) => a.status === 'SCHEDULED').length || 0}
+              <div className="p-4 rounded bg-slate-50 border border-slate-200">
+                <div className="text-slate-500 uppercase font-semibold">Care Tasks Completed</div>
+                <div className="text-2xl font-bold text-slate-900 mt-1">
+                  {patient.careTasks?.filter((t) => t.status === 'COMPLETED').length || 0}
+                </div>
+                <div className="text-slate-500 mt-1">Out of {patient.careTasks?.length || 0} total tasks</div>
               </div>
-              <div className="text-slate-500 mt-1">Scheduled medical appointments</div>
+              <div className="p-4 rounded bg-slate-50 border border-slate-200">
+                <div className="text-slate-500 uppercase font-semibold">Upcoming Visits</div>
+                <div className="text-2xl font-bold text-slate-900 mt-1">
+                  {patient.appointments?.filter((a) => a.status === 'SCHEDULED').length || 0}
+                </div>
+                <div className="text-slate-500 mt-1">Scheduled medical appointments</div>
+              </div>
             </div>
+
+            <div className="h-56 w-full pt-2">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={[
+                    { name: 'Given', count: givenDoses },
+                    { name: 'Not Given', count: adherenceSummary.breakdown?.notGivenCount || 0 },
+                    { name: 'Overdue/Missed', count: adherenceSummary.breakdown?.unresolvedOverdueCount || 0 },
+                    {
+                      name: 'Tasks Done',
+                      count: patient.careTasks?.filter((t) => t.status === 'COMPLETED').length || 0,
+                    },
+                  ]}
+                >
+                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'vitals' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Vital Signs Log ({patient.vitals?.length || 0})</CardTitle>
+            {(currentUser?.role === 'NURSE' || currentUser?.role === 'FAMILY_MEMBER') && (
+              <Button size="sm" icon={Plus} onClick={() => setShowVitalModal(true)}>
+                Log Vitals
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {patient.vitals?.length ? (
+              patient.vitals.map((v) => (
+                <div
+                  key={v.id}
+                  className="p-3 rounded border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap gap-2">
+                      {v.systolicBp && v.diastolicBp && (
+                        <Badge variant="info">BP: {v.systolicBp}/{v.diastolicBp} mmHg</Badge>
+                      )}
+                      {v.bloodSugar && <Badge variant="warning">Sugar: {v.bloodSugar} mg/dL</Badge>}
+                      {v.pulseRate && <Badge variant="neutral">Pulse: {v.pulseRate} bpm</Badge>}
+                      {v.spo2 && <Badge variant="success">SpO2: {v.spo2}%</Badge>}
+                      {v.temperatureF && <Badge variant="neutral">Temp: {v.temperatureF}°F</Badge>}
+                    </div>
+                    {v.notes && <div className="text-slate-600">{v.notes}</div>}
+                  </div>
+                  <div className="text-right text-slate-500">
+                    <div>By {v.recordedBy?.name}</div>
+                    <div>{formatCareDateTime(v.recordedAt, careTimezone)}</div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <EmptyState title="No vitals recorded yet" description="Blood pressure, sugar, pulse, and SpO2 readings will appear here." />
+            )}
           </CardContent>
         </Card>
       )}
@@ -302,7 +456,9 @@ export const PatientProfile = () => {
                   <div>
                     <div className="font-semibold text-slate-900">{member.nurse.name}</div>
                     <div className="text-slate-500">
-                      {member.nurse.qualification} · {member.shiftLabel} · {member.nurse.phone}
+                      {member.nurse.qualification || 'Qualification not specified'} (
+                      {member.nurse.qualificationStatus === 'VERIFIED' ? 'Verified' : 'Declared'}) ·{' '}
+                      {member.shiftLabel} · {member.nurse.phone}
                     </div>
                   </div>
                   <Badge variant={member.status === 'ACTIVE' ? 'success' : 'neutral'}>{member.status}</Badge>
@@ -354,6 +510,75 @@ export const PatientProfile = () => {
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setShowEditModal(false)}>Cancel</Button>
             <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Log Vitals Modal */}
+      <Modal
+        isOpen={showVitalModal}
+        onClose={() => setShowVitalModal(false)}
+        title={`Log Vitals — ${patient.fullName}`}
+      >
+        <form onSubmit={handleSaveVital} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Systolic BP (mmHg)"
+              type="number"
+              value={vitalForm.systolicBp}
+              onChange={(e) => setVitalForm({ ...vitalForm, systolicBp: e.target.value })}
+              placeholder="Enter systolic BP"
+            />
+            <Input
+              label="Diastolic BP (mmHg)"
+              type="number"
+              value={vitalForm.diastolicBp}
+              onChange={(e) => setVitalForm({ ...vitalForm, diastolicBp: e.target.value })}
+              placeholder="Enter diastolic BP"
+            />
+            <Input
+              label="Blood Sugar (mg/dL)"
+              type="number"
+              value={vitalForm.bloodSugar}
+              onChange={(e) => setVitalForm({ ...vitalForm, bloodSugar: e.target.value })}
+              placeholder="Enter blood sugar"
+            />
+            <Input
+              label="Pulse Rate (bpm)"
+              type="number"
+              value={vitalForm.pulseRate}
+              onChange={(e) => setVitalForm({ ...vitalForm, pulseRate: e.target.value })}
+              placeholder="Enter pulse rate"
+            />
+            <Input
+              label="SpO2 (%)"
+              type="number"
+              value={vitalForm.spo2}
+              onChange={(e) => setVitalForm({ ...vitalForm, spo2: e.target.value })}
+              placeholder="Enter oxygen saturation"
+            />
+            <Input
+              label="Temperature (°F)"
+              type="number"
+              step="0.1"
+              value={vitalForm.temperatureF}
+              onChange={(e) => setVitalForm({ ...vitalForm, temperatureF: e.target.value })}
+              placeholder="Enter temperature"
+            />
+          </div>
+          <Input
+            label="Observation Notes"
+            value={vitalForm.notes}
+            onChange={(e) => setVitalForm({ ...vitalForm, notes: e.target.value })}
+            placeholder="Enter optional clinical notes"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setShowVitalModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={savingVital}>
+              {savingVital ? 'Saving...' : 'Save Vitals'}
+            </Button>
           </div>
         </form>
       </Modal>

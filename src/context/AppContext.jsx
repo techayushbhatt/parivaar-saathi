@@ -1,5 +1,7 @@
-import React, { createContext, useCallback, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import api, { setOnUnauthorized } from '../services/apiClient.js';
+import translate from '../utils/i18n.js';
+import { DEFAULT_CARE_TIMEZONE } from '../utils/dates.js';
 
 export const AppContext = createContext(null);
 
@@ -33,6 +35,12 @@ export const AppProvider = ({ children }) => {
   const [toasts, setToasts] = useState([]);
   const [activeFamilyId, setActiveFamilyId] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [lastSyncEvent, setLastSyncEvent] = useState(null);
+  const [sseConnected, setSseConnected] = useState(false);
+
+  const seenEventIdsRef = useRef(new Set());
+  const lastEventIdRef = useRef(null);
 
   const removeToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -44,7 +52,7 @@ export const AppProvider = ({ children }) => {
       setToasts((prev) => [...prev, { id, message, type }]);
       setTimeout(() => {
         removeToast(id);
-      }, 4500);
+      }, 4800);
     },
     [removeToast]
   );
@@ -91,13 +99,106 @@ export const AppProvider = ({ children }) => {
     refreshUser();
   }, [refreshUser]);
 
+  // Authenticated Server-Sent Events (SSE) real-time synchronization + missed-event recovery
   useEffect(() => {
-    if (currentUser) {
-      refreshUnreadCount();
-    } else {
+    if (!currentUser?.id) {
       setUnreadCount(0);
+      setSseConnected(false);
+      return undefined;
     }
-  }, [currentUser, refreshUnreadCount]);
+
+    refreshUnreadCount();
+
+    let closed = false;
+    let source = null;
+    let reconnectTimer = null;
+
+    const connectSse = () => {
+      if (closed || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+      const base = import.meta.env.VITE_API_BASE_URL || '/api';
+      const url = lastEventIdRef.current
+        ? `${base}/events?lastEventId=${encodeURIComponent(lastEventIdRef.current)}`
+        : `${base}/events`;
+
+      try {
+        source = new EventSource(url, { withCredentials: true });
+      } catch {
+        setSseConnected(false);
+        return;
+      }
+
+      source.addEventListener('connected', () => {
+        setSseConnected(true);
+      });
+
+      source.addEventListener('care-sync', (evt) => {
+        try {
+          const parsed = JSON.parse(evt.data);
+          if (parsed?.id) {
+            if (seenEventIdsRef.current.has(parsed.id)) return;
+            seenEventIdsRef.current.add(parsed.id);
+            if (seenEventIdsRef.current.size > 300) {
+              const firstKey = seenEventIdsRef.current.values().next().value;
+              seenEventIdsRef.current.delete(firstKey);
+            }
+            lastEventIdRef.current = parsed.id;
+          }
+
+          setLastSyncEvent(parsed);
+          setSyncVersion((v) => v + 1);
+          refreshUnreadCount();
+
+          // Avoid duplicate confirmation toast for the user who initiated the action
+          const isActor = parsed.actorUserId && parsed.actorUserId === currentUser.id;
+          const inAppAlertsEnabled = currentUser?.preferences?.inAppAlerts !== false;
+          if (
+            inAppAlertsEnabled &&
+            parsed.title &&
+            (!isActor || parsed.notifyActor)
+          ) {
+            addToast(
+              parsed.message ? `${parsed.title}: ${parsed.message}` : parsed.title,
+              parsed.toastType || 'info'
+            );
+          }
+        } catch {
+          // Ignore malformed event payload
+        }
+      });
+
+      source.onerror = () => {
+        setSseConnected(false);
+        if (source) {
+          source.close();
+          source = null;
+        }
+        if (!closed && !reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectSse();
+          }, 4000);
+        }
+      };
+    };
+
+    connectSse();
+
+    // Fallback polling when SSE is unavailable or recovering
+    const fallbackTimer = setInterval(() => {
+      refreshUnreadCount();
+      if (!source || source.readyState !== 1) {
+        setSyncVersion((v) => v + 1);
+      }
+    }, 30000);
+
+    return () => {
+      closed = true;
+      setSseConnected(false);
+      clearInterval(fallbackTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (source) source.close();
+    };
+  }, [currentUser?.id, currentUser?.preferences?.inAppAlerts, refreshUnreadCount, addToast]);
 
   const login = async (email, password) => {
     const res = await api.post('/auth/login', { email, password }, { skipAuthRedirect: true });
@@ -127,6 +228,9 @@ export const AppProvider = ({ children }) => {
     const res = await api.post('/auth/accept-invite', payload, { skipAuthRedirect: true });
     const user = res.data.user;
     setCurrentUser(user);
+    if (user?.familyProfile?.id) {
+      setActiveFamilyId(user.familyProfile.id);
+    }
     addToast('Invitation accepted. Welcome to Parivaar Saathi!', 'success');
     return user;
   };
@@ -137,11 +241,18 @@ export const AppProvider = ({ children }) => {
     } catch {
       // Clear client state even if network call fails
     }
+    lastEventIdRef.current = null;
+    seenEventIdsRef.current.clear();
     setCurrentUser(null);
     setActiveFamilyId('');
     setUnreadCount(0);
+    setSseConnected(false);
     addToast('Signed out safely.', 'info');
   };
+
+  const language = currentUser?.preferences?.language || 'en-IN';
+  const careTimezone = currentUser?.preferences?.timezone || DEFAULT_CARE_TIMEZONE;
+  const t = useCallback((key, fallback) => translate(language, key, fallback), [language]);
 
   const value = {
     currentUser,
@@ -154,11 +265,17 @@ export const AppProvider = ({ children }) => {
     setActiveFamilyId,
     unreadCount,
     refreshUnreadCount,
+    syncVersion,
+    lastSyncEvent,
+    sseConnected,
     refreshUser,
     login,
     register,
     acceptInvite,
     logout,
+    language,
+    careTimezone,
+    t,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

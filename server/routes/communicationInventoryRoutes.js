@@ -9,7 +9,9 @@ import {
   getAuthorizedPatientIds,
   getFamilyCareTeamUserIds,
 } from '../services/authorizationService.js';
-import { createNotifications, logActivity } from '../services/activityService.js';
+import { createNotifications, emitCareSyncForFamily, logActivity } from '../services/activityService.js';
+import { computePatientAdherence } from '../services/adherenceService.js';
+import { resolveValidTimeZone } from '../utils/dates.js';
 import { ForbiddenError, NotFoundError, ValidationError, asyncHandler } from '../utils/errors.js';
 
 const router = express.Router();
@@ -231,11 +233,12 @@ router.post(
   })
 );
 
-// GET /api/reports — Healthcare summary reports for authorized patients
+// GET /api/reports — Healthcare summary reports for authorized patients (complete DB adherence, N/A if zero doses)
 router.get(
   '/reports',
   requireAuth,
   asyncHandler(async (req, res) => {
+    const period = req.query.period ? String(req.query.period) : '30d';
     const patientIds = await getAuthorizedPatientIds(req.user);
     if (patientIds.length === 0) {
       return res.json({ success: true, data: { reports: [] } });
@@ -244,38 +247,57 @@ router.get(
     const patients = await prisma.patientProfile.findMany({
       where: { id: { in: patientIds }, isActive: true },
       include: {
+        familyLinks: {
+          where: { isActive: true },
+          include: { family: { select: { careTimezone: true } } },
+        },
         medications: { where: { isActive: true } },
-        medicationRecords: { orderBy: { recordedAt: 'desc' }, take: 50 },
-        appointments: { orderBy: { appointmentDate: 'desc' }, take: 10 },
-        careTasks: { orderBy: { scheduledDate: 'desc' }, take: 20 },
+        appointments: { orderBy: { appointmentDate: 'desc' }, take: 20 },
+        careTasks: { orderBy: { scheduledDate: 'desc' }, take: 50 },
+        vitals: { orderBy: { recordedAt: 'desc' }, take: 20 },
       },
     });
 
-    const reports = patients.map((p) => {
-      const totalRecords = p.medicationRecords.length;
-      const givenCount = p.medicationRecords.filter(
-        (r) => r.administrationStatus === 'GIVEN'
-      ).length;
-      const adherenceRate = totalRecords > 0 ? Math.round((givenCount / totalRecords) * 100) : 100;
-      const completedTasks = p.careTasks.filter((t) => t.status === 'COMPLETED').length;
+    const reports = await Promise.all(
+      patients.map(async (p) => {
+        const tz = resolveValidTimeZone(
+          req.user?.preferences?.timezone || p.familyLinks?.[0]?.family?.careTimezone
+        );
+        const adherence = await computePatientAdherence(p.id, { period, timeZone: tz });
+        const completedTasks = p.careTasks.filter((t) => t.status === 'COMPLETED').length;
 
-      return {
-        patientId: p.id,
-        patientName: p.fullName,
-        bloodGroup: p.bloodGroup,
-        conditions: JSON.parse(p.medicalConditions || '[]'),
-        allergies: JSON.parse(p.allergies || '[]'),
-        activeMedicationsCount: p.medications.length,
-        totalDoseRecords: totalRecords,
-        givenDosesCount: givenCount,
-        notGivenDosesCount: totalRecords - givenCount,
-        adherenceRate,
-        completedCareTasksCount: completedTasks,
-        totalCareTasksCount: p.careTasks.length,
-        upcomingAppointmentsCount: p.appointments.filter((a) => a.status === 'SCHEDULED').length,
-        generatedAt: new Date().toISOString(),
-      };
-    });
+        return {
+          patientId: p.id,
+          patientName: p.fullName,
+          bloodGroup: p.bloodGroup,
+          careTimezone: tz,
+          conditions: JSON.parse(p.medicalConditions || '[]'),
+          allergies: JSON.parse(p.allergies || '[]'),
+          activeMedicationsCount: p.medications.length,
+          reportingPeriod: adherence.period,
+          periodKey: adherence.periodKey,
+          periodStartDate: adherence.periodStartDate,
+          periodEndDate: adherence.periodEndDate,
+          totalDoseRecords: adherence.denominator,
+          givenDosesCount: adherence.breakdown.givenCount,
+          notGivenDosesCount: adherence.breakdown.notGivenCount,
+          missedDosesCount: adherence.breakdown.unresolvedOverdueCount,
+          pendingUpcomingCount: adherence.breakdown.pendingUpcomingCount,
+          cancelledDosesCount: adherence.breakdown.cancelledCount,
+          adherenceNumerator: adherence.numerator,
+          adherenceDenominator: adherence.denominator,
+          adherenceRate: adherence.adherenceRate,
+          adherenceDisplay: adherence.adherenceDisplay,
+          completedCareTasksCount: completedTasks,
+          totalCareTasksCount: p.careTasks.length,
+          upcomingAppointmentsCount: p.appointments.filter((a) =>
+            ['SCHEDULED', 'RESCHEDULED'].includes(a.status)
+          ).length,
+          recentVitalsCount: p.vitals.length,
+          generatedAt: new Date().toISOString(),
+        };
+      })
+    );
 
     res.json({ success: true, data: { reports } });
   })
@@ -310,6 +332,12 @@ router.get(
       include: {
         patient: { select: { id: true, fullName: true } },
         medication: { select: { id: true, name: true, dosage: true } },
+        linkedMedications: { select: { id: true, name: true, dosage: true, inventoryQuantityPerDose: true } },
+        transactions: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          include: { actor: { select: { id: true, name: true, role: true } } },
+        },
       },
       orderBy: [{ currentStock: 'asc' }, { medicineName: 'asc' }],
     });
@@ -372,6 +400,26 @@ router.post(
         },
       });
 
+      await tx.inventoryTransaction.create({
+        data: {
+          inventoryId: created.id,
+          familyId,
+          actorUserId: req.user.id,
+          type: 'INITIAL',
+          quantityDelta: created.currentStock,
+          previousStock: 0,
+          newStock: created.currentStock,
+          reason: `Initial stock recorded for ${created.medicineName}.`,
+        },
+      });
+
+      if (parsed.medicationId) {
+        await tx.medication.updateMany({
+          where: { id: parsed.medicationId, familyId },
+          data: { inventoryItemId: created.id },
+        });
+      }
+
       await logActivity(
         {
           userId: req.user.id,
@@ -386,6 +434,15 @@ router.post(
       );
 
       return created;
+    });
+
+    await emitCareSyncForFamily({
+      familyId,
+      patientId: parsed.patientId || null,
+      actorUserId: req.user.id,
+      domain: 'inventory',
+      action: 'created',
+      entityId: item.id,
     });
 
     res.status(201).json({ success: true, data: { item: enrichInventoryItem(item) } });
@@ -425,6 +482,28 @@ router.patch(
           patient: { select: { id: true, fullName: true } },
         },
       });
+
+      if (
+        parsed.currentStock !== undefined &&
+        parsed.currentStock !== existing.currentStock
+      ) {
+        const delta = parsed.currentStock - existing.currentStock;
+        await tx.inventoryTransaction.create({
+          data: {
+            inventoryId: item.id,
+            familyId: existing.familyId,
+            actorUserId: req.user.id,
+            type: delta > 0 ? 'RESTOCK' : 'ADJUSTMENT',
+            quantityDelta: delta,
+            previousStock: existing.currentStock,
+            newStock: parsed.currentStock,
+            reason:
+              delta > 0
+                ? `Manual restock (+${delta} ${item.unit}).`
+                : `Manual stock adjustment (${delta} ${item.unit}).`,
+          },
+        });
+      }
 
       if (
         parsed.currentStock !== undefined &&

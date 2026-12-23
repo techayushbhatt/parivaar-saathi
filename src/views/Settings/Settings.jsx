@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../hooks/useApp.js';
 import { applyAppearancePreferences } from '../../context/AppContext.jsx';
 import api from '../../services/apiClient.js';
-import { User, Palette, Bell, Globe, Shield, HelpCircle } from 'lucide-react';
+import { User, Palette, Globe, Shield, HelpCircle, UserX } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Input from '../../components/ui/Input.jsx';
 import Select from '../../components/ui/Select.jsx';
 import Toggle from '../../components/ui/Toggle.jsx';
+import ConfirmDialog from '../../components/common/ConfirmDialog.jsx';
 
 export const Settings = () => {
-  const { currentUser, setCurrentUser, refreshUser, addToast } = useApp();
+  const { currentUser, setCurrentUser, refreshUser, addToast, t } = useApp();
+  const navigate = useNavigate();
   const prefs = currentUser?.preferences || {};
   const role = currentUser?.role;
 
@@ -40,6 +43,8 @@ export const Settings = () => {
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [deactivatePassword, setDeactivatePassword] = useState('');
+  const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -120,12 +125,32 @@ export const Settings = () => {
     }
   };
 
+  const handleDeactivateAccount = async () => {
+    if (!deactivatePassword) {
+      addToast('Enter your current password to deactivate your account.', 'error');
+      return;
+    }
+    try {
+      await api.post('/users/me/deactivate', { currentPassword: deactivatePassword });
+      setCurrentUser(null);
+      addToast('Account deactivated. Historical records preserved.', 'info');
+      navigate('/login');
+    } catch (err) {
+      addToast(err.message || 'Account deactivation failed', 'error');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Settings & Preferences</h1>
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+          {t('settings_title', 'Settings & Preferences')}
+        </h1>
         <p className="text-sm text-slate-600 mt-0.5">
-          Manage your profile, accessibility options, notification settings, and account security.
+          {t(
+            'settings_subtitle',
+            'Manage your profile, accessibility options, notification settings, and account security.'
+          )}
         </p>
       </div>
 
@@ -255,11 +280,16 @@ export const Settings = () => {
               />
               <Select
                 label="Language"
+                name="language"
                 value={language}
-                onChange={(e) => setLanguage(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLanguage(val);
+                  handleAppearanceChange({ language: val });
+                }}
                 options={[
                   { value: 'en-IN', label: 'English (India)' },
-                  { value: 'hi-IN', label: 'Hindi / Regional Support (Planned)' },
+                  { value: 'hi-IN', label: 'हिन्दी (Hindi)' },
                 ]}
               />
               <Select
@@ -315,6 +345,44 @@ export const Settings = () => {
         </CardContent>
       </Card>
 
+      {/* Account Management */}
+      <Card className="border-rose-200">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-rose-800">
+            <UserX className="w-4 h-4 text-rose-700" />
+            Account Management — Deactivate Account
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Deactivating your account signs you out and revokes login access while preserving all
+            historical medication, care task, and audit records safely.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <Input
+              label="Confirm Current Password"
+              type="password"
+              value={deactivatePassword}
+              onChange={(e) => setDeactivatePassword(e.target.value)}
+              placeholder="Enter current password"
+            />
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => {
+                if (!deactivatePassword) {
+                  addToast('Please enter your current password first.', 'error');
+                  return;
+                }
+                setShowDeactivateConfirm(true);
+              }}
+            >
+              Deactivate Account
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Support & Academic Disclaimer */}
       <Card>
         <CardHeader>
@@ -335,6 +403,15 @@ export const Settings = () => {
           </p>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        isOpen={showDeactivateConfirm}
+        onClose={() => setShowDeactivateConfirm(false)}
+        onConfirm={handleDeactivateAccount}
+        title="Deactivate Your Account?"
+        message="You will be signed out immediately and will not be able to log back in with this account. All care history and audit logs will be preserved."
+        confirmLabel="Yes, Deactivate"
+      />
     </div>
   );
 };

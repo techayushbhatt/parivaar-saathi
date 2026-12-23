@@ -5,15 +5,19 @@ import { ForbiddenError, UnauthorizedError } from '../utils/errors.js';
 
 export function sanitizeUser(user) {
   if (!user) return null;
-  const { passwordHash, ...safe } = user;
+  const { passwordHash, familyMemberships, ...safe } = user;
   let parsedPrefs = {};
   try {
     parsedPrefs = typeof safe.preferences === 'string' ? JSON.parse(safe.preferences || '{}') : safe.preferences || {};
   } catch {
     parsedPrefs = {};
   }
+  const resolvedFamilyProfile =
+    safe.familyProfile || familyMemberships?.[0]?.family || null;
+
   return {
     ...safe,
+    familyProfile: resolvedFamilyProfile,
     preferences: parsedPrefs,
   };
 }
@@ -34,6 +38,10 @@ export async function requireAuth(req, res, next) {
             nurseProfile: true,
             familyProfile: true,
             patientProfile: true,
+            familyMemberships: {
+              where: { isActive: true },
+              include: { family: true },
+            },
           },
         },
       },

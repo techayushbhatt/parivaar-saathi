@@ -13,7 +13,7 @@ import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
 
 export const CareTeam = () => {
-  const { addToast } = useApp();
+  const { addToast, syncVersion } = useApp();
   const [family, setFamily] = useState(null);
   const [nurses, setNurses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -24,6 +24,7 @@ export const CareTeam = () => {
   const [notes, setNotes] = useState('');
 
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [inviteRole, setInviteRole] = useState('NURSE');
   const [inviteEmail, setInviteEmail] = useState('');
   const [generatedInvite, setGeneratedInvite] = useState(null);
 
@@ -35,19 +36,19 @@ export const CareTeam = () => {
       setFamily(famRes.data?.families?.[0] || null);
       const list = nurseRes.data?.nurses || [];
       setNurses(list);
-      if (list[0] && !selectedNurseId) {
-        setSelectedNurseId(list[0].id);
+      if (list[0]) {
+        setSelectedNurseId((prev) => prev || list[0].id);
       }
     } catch (err) {
       addToast(err.message || 'Failed to load care team', 'error');
     } finally {
       setLoading(false);
     }
-  }, [addToast, selectedNurseId]);
+  }, [addToast]);
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncVersion]);
 
   const handleAssignNurse = async (e) => {
     e.preventDefault();
@@ -86,12 +87,15 @@ export const CareTeam = () => {
     try {
       const res = await api.post('/auth/invitations', {
         email: inviteEmail.trim(),
-        role: 'NURSE',
+        role: inviteRole,
       });
       setGeneratedInvite(res.data.invitation);
-      addToast('Nurse invitation generated.', 'success');
+      addToast(
+        `${inviteRole === 'FAMILY_MEMBER' ? 'Co-caregiver' : 'Nurse'} invitation generated.`,
+        'success'
+      );
     } catch (err) {
-      addToast(err.message || 'Failed to create nurse invitation', 'error');
+      addToast(err.message || 'Failed to create invitation', 'error');
     }
   };
 
@@ -115,6 +119,19 @@ export const CareTeam = () => {
             variant="secondary"
             icon={KeyRound}
             onClick={() => {
+              setInviteRole('FAMILY_MEMBER');
+              setShowInviteModal(true);
+              setGeneratedInvite(null);
+              setInviteEmail('');
+            }}
+          >
+            Invite Co-Caregiver
+          </Button>
+          <Button
+            variant="secondary"
+            icon={KeyRound}
+            onClick={() => {
+              setInviteRole('NURSE');
               setShowInviteModal(true);
               setGeneratedInvite(null);
               setInviteEmail('');
@@ -148,16 +165,21 @@ export const CareTeam = () => {
                 <CardHeader>
                   <div>
                     <CardTitle>{a.nurse.name}</CardTitle>
-                    <CardDescription>{a.nurse.qualification || 'Registered Nurse'}</CardDescription>
+                    <CardDescription>
+                      {a.nurse.qualification || 'Qualification not specified'} ·{' '}
+                      <span className="font-medium">
+                        {a.nurse.qualificationStatus === 'VERIFIED' ? 'Verified' : 'Declared (Unverified)'}
+                      </span>
+                    </CardDescription>
                   </div>
                   <Badge variant="success">ACTIVE</Badge>
                 </CardHeader>
                 <CardContent className="space-y-2 text-xs">
                   <div>
-                    <strong>Specialization:</strong> {a.nurse.specialization || 'Home Care'}
+                    <strong>Specialization:</strong> {a.nurse.specialization || 'Not specified'}
                   </div>
                   <div>
-                    <strong>License:</strong> {a.nurse.licenseNumber || 'Verified'}
+                    <strong>License:</strong> {a.nurse.licenseNumber || 'Not provided'}
                   </div>
                   <div>
                     <strong>Assigned Shift:</strong> {a.shiftLabel || 'Standard'}
@@ -191,6 +213,30 @@ export const CareTeam = () => {
           </div>
         )}
       </div>
+
+      {/* Co-Caregivers */}
+      {family?.coCaregivers?.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Family Co-Caregivers ({family.coCaregivers.length})</CardTitle>
+            <CardDescription>Additional family members authorized to manage care</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {family.coCaregivers.map((cc) => (
+              <div
+                key={cc.id}
+                className="p-3 rounded-md bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-slate-900">{cc.name}</span> — {cc.email}{' '}
+                  {cc.phone ? `· ${cc.phone}` : ''}
+                </div>
+                <Badge variant="purple">{cc.relationLabel || 'Co-Caregiver'}</Badge>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Historical Assignments */}
       {pastAssignments.length > 0 && (
@@ -254,17 +300,25 @@ export const CareTeam = () => {
         </form>
       </Modal>
 
-      {/* Invite Nurse Modal */}
+      {/* Invite Nurse / Co-Caregiver Modal */}
       <Modal
         isOpen={showInviteModal}
         onClose={() => setShowInviteModal(false)}
-        title="Invite New Nurse"
-        subtitle="Nurses cannot self-register without an authorized invitation code"
+        title={inviteRole === 'FAMILY_MEMBER' ? 'Invite Family Co-Caregiver' : 'Invite New Nurse'}
+        subtitle={
+          inviteRole === 'FAMILY_MEMBER'
+            ? 'Share an invitation code so another family member can co-manage care'
+            : 'Nurses cannot self-register without an authorized invitation code'
+        }
       >
         {generatedInvite ? (
           <div className="space-y-4">
             <div className="p-4 rounded bg-emerald-50 border border-emerald-200 text-xs space-y-2">
-              <div className="font-semibold text-emerald-900">Nurse Invitation Code Created</div>
+              <div className="font-semibold text-emerald-900">
+                {inviteRole === 'FAMILY_MEMBER'
+                  ? 'Co-Caregiver Invitation Code Created'
+                  : 'Nurse Invitation Code Created'}
+              </div>
               <div className="flex items-center justify-between bg-white px-3 py-2 rounded border border-emerald-300 font-mono text-sm font-bold">
                 <span>{generatedInvite.code}</span>
                 <Button
@@ -287,12 +341,12 @@ export const CareTeam = () => {
         ) : (
           <form onSubmit={handleInviteNurse} className="space-y-4">
             <Input
-              label="Nurse Email Address"
+              label={inviteRole === 'FAMILY_MEMBER' ? 'Co-Caregiver Email Address' : 'Nurse Email Address'}
               type="email"
               required
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder="Enter nurse's email address"
+              placeholder="Enter email address"
             />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowInviteModal(false)}>

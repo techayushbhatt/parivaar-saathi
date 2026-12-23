@@ -3,40 +3,48 @@ import path from 'path';
 import express from 'express';
 import { z } from 'zod';
 import prisma from '../db/prisma.js';
+import { env } from '../config/env.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { deleteUploadedFileSafe, uploadPhoto } from '../middleware/upload.js';
 import {
   assertCanAccessFamily,
   assertCanAccessPatient,
-  getAuthorizedFamilyIds,
   getAuthorizedPatientIds,
 } from '../services/authorizationService.js';
-import { logActivity, notifyFamilyCareTeam } from '../services/activityService.js';
 import {
-  combineDateAndTime,
+  emitCareSyncForFamily,
+  logActivity,
+  notifyFamilyCareTeam,
+} from '../services/activityService.js';
+import {
+  ensureUpcomingSchedulesForPatients,
+  parseTimes,
+  reconcileMedicationSchedule,
+  recordMedicationAudit,
+} from '../services/scheduleService.js';
+import {
+  deductInventoryForRecord,
+  reconcileInventoryForCorrection,
+} from '../services/inventoryService.js';
+import { resolveReminderStateForSchedule } from '../services/reminderService.js';
+import { getEffectiveRecordOutcome } from '../services/adherenceService.js';
+import {
+  evaluateScheduleState,
   getRelativeDateString,
-  getTimeLabel,
   getTodayDateString,
+  isValidDateString,
+  normalizeAndValidateScheduledTimes,
+  resolveValidTimeZone,
 } from '../utils/dates.js';
 import {
+  AppError,
   ConflictError,
-  ForbiddenError,
   NotFoundError,
   ValidationError,
   asyncHandler,
 } from '../utils/errors.js';
 
 const router = express.Router();
-
-function parseTimes(val) {
-  if (Array.isArray(val)) return val;
-  try {
-    const parsed = JSON.parse(val || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
 
 function formatMedication(med) {
   return {
@@ -45,12 +53,79 @@ function formatMedication(med) {
   };
 }
 
-// GET /api/medications — List all medications & schedules across authorized patients
+function enrichScheduleItem(schedule, now = new Date()) {
+  const evalState = evaluateScheduleState(schedule, now, env.earlyRecordingWindowMinutes);
+  return {
+    ...schedule,
+    scheduledAtUtc: evalState.scheduledAtUtc.toISOString(),
+    availableFrom: evalState.availableFrom.toISOString(),
+    displayStatus: evalState.displayStatus,
+    canRecord: evalState.canRecord,
+    isOverdue: evalState.isOverdue,
+    isUpcoming: evalState.isUpcoming,
+    msUntilAvailable: evalState.msUntilAvailable,
+    reasonUnavailable: evalState.reasonUnavailable,
+    latestRecord: schedule.record
+      ? {
+          ...schedule.record,
+          effectiveStatus: getEffectiveRecordOutcome(schedule.record),
+        }
+      : null,
+  };
+}
+
+const recordSummaryInclude = {
+  family: { select: { id: true, familyName: true, careTimezone: true } },
+  patient: { select: { id: true, fullName: true } },
+  medication: { select: { id: true, name: true, dosage: true, form: true, timingInstruction: true } },
+  nurse: { select: { id: true, name: true, email: true } },
+  schedule: {
+    select: {
+      id: true,
+      scheduledDate: true,
+      scheduledTime: true,
+      scheduledAtUtc: true,
+      careTimezone: true,
+      label: true,
+      status: true,
+    },
+  },
+  attachments: {
+    select: {
+      id: true,
+      fileName: true,
+      originalName: true,
+      mimeType: true,
+      fileSize: true,
+      createdAt: true,
+    },
+  },
+  audits: {
+    include: {
+      actor: { select: { id: true, name: true, role: true } },
+    },
+    orderBy: { createdAt: 'asc' },
+  },
+};
+
+function serializeRecord(rec) {
+  return {
+    ...rec,
+    effectiveStatus: getEffectiveRecordOutcome(rec),
+  };
+}
+
+// GET /api/medications — List medications & rolling schedules with authoritative eligibility state
 router.get(
   '/medications',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { familyId, patientId, activeOnly } = req.query;
+    const { familyId, patientId, activeOnly, includeCancelled } = req.query;
+    const requestedHorizon = Math.min(
+      60,
+      Math.max(1, Number(req.query.daysAhead || env.defaultScheduleHorizonDays || 14))
+    );
+
     let patientIds = await getAuthorizedPatientIds(req.user);
 
     if (patientId) {
@@ -67,9 +142,21 @@ router.get(
     }
 
     if (patientIds.length === 0) {
-      return res.json({ success: true, data: { medications: [], schedules: [] } });
+      return res.json({
+        success: true,
+        data: {
+          medications: [],
+          schedules: [],
+          serverTimeUtc: new Date().toISOString(),
+          careTimezone: env.careTimezone,
+          earlyRecordingWindowMinutes: env.earlyRecordingWindowMinutes,
+        },
+      });
     }
 
+    await ensureUpcomingSchedulesForPatients(patientIds, requestedHorizon);
+
+    const now = new Date();
     const medications = await prisma.medication.findMany({
       where: {
         patientId: { in: patientIds },
@@ -77,17 +164,27 @@ router.get(
       },
       include: {
         patient: { select: { id: true, fullName: true } },
-        family: { select: { id: true, familyName: true } },
+        family: { select: { id: true, familyName: true, careTimezone: true } },
+        linkedInventory: {
+          select: { id: true, medicineName: true, currentStock: true, unit: true, lowStockThreshold: true },
+        },
+        audits: {
+          include: { actor: { select: { id: true, name: true, role: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
 
-    const today = getTodayDateString();
     const schedules = await prisma.medicationSchedule.findMany({
       where: {
         patientId: { in: patientIds },
-        isActive: true,
-        scheduledDate: { gte: getRelativeDateString(-1), lte: getRelativeDateString(3) },
+        ...(includeCancelled === 'true' ? {} : { isActive: true }),
+        scheduledDate: {
+          gte: getRelativeDateString(-2, now),
+          lte: getRelativeDateString(requestedHorizon, now),
+        },
       },
       include: {
         medication: {
@@ -99,40 +196,28 @@ router.get(
             timingInstruction: true,
             prescribedBy: true,
             isActive: true,
+            version: true,
           },
         },
         patient: { select: { id: true, fullName: true } },
-        family: { select: { id: true, familyName: true } },
-        records: {
-          select: {
-            id: true,
-            administrationStatus: true,
-            proofStatus: true,
-            recordedAt: true,
+        family: { select: { id: true, familyName: true, careTimezone: true } },
+        record: {
+          include: {
+            audits: { orderBy: { createdAt: 'asc' } },
           },
-          take: 1,
         },
       },
       orderBy: [{ scheduledDate: 'asc' }, { scheduledTime: 'asc' }],
     });
 
-    const nowTime = new Date().toTimeString().slice(0, 5);
-    const enrichedSchedules = schedules.map((s) => {
-      const isOverdue =
-        s.status === 'PENDING' &&
-        (s.scheduledDate < today || (s.scheduledDate === today && s.scheduledTime < nowTime));
-      return {
-        ...s,
-        isOverdue,
-        latestRecord: s.records?.[0] || null,
-      };
-    });
-
     res.json({
       success: true,
       data: {
+        serverTimeUtc: now.toISOString(),
+        careTimezone: env.careTimezone,
+        earlyRecordingWindowMinutes: env.earlyRecordingWindowMinutes,
         medications: medications.map(formatMedication),
-        schedules: enrichedSchedules,
+        schedules: schedules.map((s) => enrichScheduleItem(s, now)),
       },
     });
   })
@@ -144,11 +229,27 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     await assertCanAccessPatient(req.user, req.params.id);
+    await ensureUpcomingSchedulesForPatients([req.params.id]);
+    const now = new Date();
 
     const medications = await prisma.medication.findMany({
       where: { patientId: req.params.id },
       include: {
+        linkedInventory: {
+          select: { id: true, medicineName: true, currentStock: true, unit: true },
+        },
+        audits: {
+          include: { actor: { select: { id: true, name: true, role: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+        },
         schedules: {
+          where: { isActive: true },
+          include: {
+            record: {
+              include: { audits: { orderBy: { createdAt: 'asc' } } },
+            },
+          },
           orderBy: [{ scheduledDate: 'asc' }, { scheduledTime: 'asc' }],
         },
       },
@@ -158,7 +259,11 @@ router.get(
     res.json({
       success: true,
       data: {
-        medications: medications.map(formatMedication),
+        serverTimeUtc: now.toISOString(),
+        medications: medications.map((m) => ({
+          ...formatMedication(m),
+          schedules: m.schedules.map((s) => enrichScheduleItem({ ...s, medication: m }, now)),
+        })),
       },
     });
   })
@@ -170,18 +275,19 @@ const createMedicationSchema = z.object({
   dosage: z.string().trim().min(1, 'Dosage is required').max(60),
   form: z.string().trim().max(40).default('Tablet'),
   frequency: z.string().trim().min(1, 'Frequency is required').max(60),
-  scheduledTimes: z
-    .array(z.string().regex(/^\d{2}:\d{2}$/, 'Times must use HH:mm format'))
-    .min(1, 'At least one scheduled time is required'),
+  scheduledTimes: z.array(z.string()).min(1, 'At least one scheduled time is required'),
   timingInstruction: z.string().trim().max(80).optional().or(z.literal('')),
   prescribedBy: z.string().trim().max(120).optional().or(z.literal('')),
   prescriptionRef: z.string().trim().max(120).optional().or(z.literal('')),
   startDate: z.string().trim().max(30).optional().or(z.literal('')),
-  endDate: z.string().trim().max(30).optional().or(z.literal('')),
+  endDate: z.string().trim().max(30).optional().nullable().or(z.literal('')),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
+  scheduleHorizonDays: z.number().int().min(1).max(90).optional(),
+  inventoryItemId: z.string().optional().nullable().or(z.literal('')),
+  inventoryQuantityPerDose: z.number().int().min(1).max(20).optional(),
 });
 
-// POST /api/patients/:id/medications — ONLY Family Member (never Nurse or Patient!)
+// POST /api/patients/:id/medications — ONLY Family Member
 router.post(
   '/patients/:id/medications',
   requireAuth,
@@ -190,15 +296,38 @@ router.post(
     const patient = await assertCanAccessPatient(req.user, req.params.id);
     const parsed = createMedicationSchema.parse(req.body);
 
-    const familyId =
-      parsed.familyId ||
-      req.user.familyProfile?.id ||
-      patient.familyLinks[0]?.familyId;
+    const timesCheck = normalizeAndValidateScheduledTimes(parsed.scheduledTimes);
+    if (!timesCheck.valid) {
+      throw new ValidationError(timesCheck.error);
+    }
 
+    const familyId =
+      parsed.familyId || req.user.familyProfile?.id || patient.familyLinks[0]?.familyId;
     if (!familyId) {
       throw new ValidationError('Family ID is required to create medication.');
     }
-    await assertCanAccessFamily(req.user, familyId);
+    const family = await assertCanAccessFamily(req.user, familyId);
+    const tz = resolveValidTimeZone(family.careTimezone);
+
+    const startDate = parsed.startDate ? parsed.startDate : getTodayDateString(new Date(), tz);
+    if (!isValidDateString(startDate)) {
+      throw new ValidationError('Start date must use YYYY-MM-DD format.');
+    }
+    const endDate = parsed.endDate ? parsed.endDate : null;
+    if (endDate && !isValidDateString(endDate)) {
+      throw new ValidationError('End date must use YYYY-MM-DD format.');
+    }
+    if (endDate && endDate < startDate) {
+      throw new ValidationError('End date cannot be earlier than start date.');
+    }
+
+    const inventoryItemId = parsed.inventoryItemId || null;
+    if (inventoryItemId) {
+      const inv = await prisma.medicineInventory.findUnique({ where: { id: inventoryItemId } });
+      if (!inv || inv.familyId !== familyId) {
+        throw new ValidationError('Selected inventory item does not belong to this family.');
+      }
+    }
 
     const result = await prisma.$transaction(async (tx) => {
       const medication = await tx.medication.create({
@@ -209,36 +338,39 @@ router.post(
           dosage: parsed.dosage,
           form: parsed.form || 'Tablet',
           frequency: parsed.frequency,
-          scheduledTimes: JSON.stringify(parsed.scheduledTimes),
+          scheduledTimes: JSON.stringify(timesCheck.times),
           timingInstruction: parsed.timingInstruction || 'After Food',
           prescribedBy: parsed.prescribedBy || patient.primaryDoctorName || null,
           prescriptionRef: parsed.prescriptionRef || null,
-          startDate: parsed.startDate || getTodayDateString(),
-          endDate: parsed.endDate || null,
+          startDate,
+          endDate,
           notes: parsed.notes || null,
+          version: 1,
+          scheduleHorizonDays: parsed.scheduleHorizonDays || env.defaultScheduleHorizonDays || 14,
+          inventoryItemId,
+          inventoryQuantityPerDose: parsed.inventoryQuantityPerDose || 1,
           createdByUserId: req.user.id,
         },
       });
 
-      // Generate schedule slots for today and next 2 days
-      const scheduleDates = [0, 1, 2].map((offset) => getRelativeDateString(offset));
-      const schedulesCreated = [];
-      for (const dateStr of scheduleDates) {
-        for (const timeStr of parsed.scheduledTimes) {
-          const schedule = await tx.medicationSchedule.create({
-            data: {
-              medicationId: medication.id,
-              patientId: patient.id,
-              familyId,
-              scheduledDate: dateStr,
-              scheduledTime: timeStr,
-              label: getTimeLabel(timeStr),
-              status: 'PENDING',
-            },
-          });
-          schedulesCreated.push(schedule);
-        }
-      }
+      await recordMedicationAudit(tx, {
+        medicationId: medication.id,
+        actorUserId: req.user.id,
+        version: 1,
+        actionType: 'CREATED',
+        previousMed: null,
+        newMed: medication,
+        reason: 'Initial prescribed medication entered.',
+      });
+
+      await reconcileMedicationSchedule(tx, medication, {
+        careTimezone: tz,
+      });
+
+      const schedulesCreated = await tx.medicationSchedule.findMany({
+        where: { medicationId: medication.id, isActive: true },
+        orderBy: [{ scheduledDate: 'asc' }, { scheduledTime: 'asc' }],
+      });
 
       await logActivity(
         {
@@ -263,6 +395,8 @@ router.post(
           message: `${medication.name} (${medication.dosage}) scheduled for ${patient.fullName}.`,
           relatedEntityType: 'Medication',
           relatedEntityId: medication.id,
+          domain: 'medications',
+          action: 'created',
         },
         tx
       );
@@ -274,13 +408,13 @@ router.post(
       success: true,
       data: {
         medication: formatMedication(result.medication),
-        schedules: result.schedules,
+        schedules: result.schedules.map((s) => enrichScheduleItem({ ...s, medication: result.medication })),
       },
     });
   })
 );
 
-// PATCH /api/medications/:id — ONLY Family Member can edit/discontinue prescription info
+// PATCH /api/medications/:id — Edit, Discontinue, or Reactivate with full schedule reconciliation + versioning
 router.patch(
   '/medications/:id',
   requireAuth,
@@ -288,7 +422,7 @@ router.patch(
   asyncHandler(async (req, res) => {
     const existing = await prisma.medication.findUnique({
       where: { id: req.params.id },
-      include: { patient: true },
+      include: { patient: true, family: { select: { careTimezone: true } } },
     });
     if (!existing) {
       throw new NotFoundError('Medication not found');
@@ -300,49 +434,164 @@ router.patch(
       dosage: z.string().trim().min(1).max(60).optional(),
       form: z.string().trim().max(40).optional(),
       frequency: z.string().trim().min(1).max(60).optional(),
-      scheduledTimes: z.array(z.string().regex(/^\d{2}:\d{2}$/)).min(1).optional(),
+      scheduledTimes: z.array(z.string()).min(1).optional(),
       timingInstruction: z.string().trim().max(80).optional().nullable(),
       prescribedBy: z.string().trim().max(120).optional().nullable(),
+      prescriptionRef: z.string().trim().max(120).optional().nullable(),
+      startDate: z.string().trim().max(30).optional(),
+      endDate: z.string().trim().max(30).optional().nullable().or(z.literal('')),
       notes: z.string().trim().max(500).optional().nullable(),
       isActive: z.boolean().optional(),
+      scheduleHorizonDays: z.number().int().min(1).max(90).optional(),
+      inventoryItemId: z.string().optional().nullable().or(z.literal('')),
+      inventoryQuantityPerDose: z.number().int().min(1).max(20).optional(),
+      auditReason: z.string().trim().max(300).optional(),
     });
     const parsed = schema.parse(req.body);
 
-    const updated = await prisma.$transaction(async (tx) => {
+    let validatedTimesJson;
+    if (parsed.scheduledTimes) {
+      const timesCheck = normalizeAndValidateScheduledTimes(parsed.scheduledTimes);
+      if (!timesCheck.valid) {
+        throw new ValidationError(timesCheck.error);
+      }
+      validatedTimesJson = JSON.stringify(timesCheck.times);
+    }
+
+    const nextStartDate = parsed.startDate !== undefined ? parsed.startDate : existing.startDate;
+    const nextEndDate =
+      parsed.endDate !== undefined ? (parsed.endDate || null) : existing.endDate;
+
+    if (nextStartDate && !isValidDateString(nextStartDate)) {
+      throw new ValidationError('Start date must use YYYY-MM-DD format.');
+    }
+    if (nextEndDate && !isValidDateString(nextEndDate)) {
+      throw new ValidationError('End date must use YYYY-MM-DD format.');
+    }
+    if (nextStartDate && nextEndDate && nextEndDate < nextStartDate) {
+      throw new ValidationError('End date cannot be earlier than start date.');
+    }
+
+    let nextInventoryItemId =
+      parsed.inventoryItemId !== undefined ? (parsed.inventoryItemId || null) : existing.inventoryItemId;
+    if (nextInventoryItemId) {
+      const inv = await prisma.medicineInventory.findUnique({ where: { id: nextInventoryItemId } });
+      if (!inv || inv.familyId !== existing.familyId) {
+        throw new ValidationError('Selected inventory item does not belong to this family.');
+      }
+    }
+
+    const now = new Date();
+    const isDiscontinuing = parsed.isActive === false && existing.isActive === true;
+    const isReactivating = parsed.isActive === true && existing.isActive === false;
+
+    const actionType = isDiscontinuing
+      ? 'DISCONTINUED'
+      : isReactivating
+      ? 'REACTIVATED'
+      : 'UPDATED';
+
+    const result = await prisma.$transaction(async (tx) => {
+      const nextVersion = (existing.version || 1) + 1;
+      const updatePayload = {
+        ...(parsed.name !== undefined ? { name: parsed.name } : {}),
+        ...(parsed.dosage !== undefined ? { dosage: parsed.dosage } : {}),
+        ...(parsed.form !== undefined ? { form: parsed.form } : {}),
+        ...(parsed.frequency !== undefined ? { frequency: parsed.frequency } : {}),
+        ...(validatedTimesJson !== undefined ? { scheduledTimes: validatedTimesJson } : {}),
+        ...(parsed.timingInstruction !== undefined ? { timingInstruction: parsed.timingInstruction } : {}),
+        ...(parsed.prescribedBy !== undefined ? { prescribedBy: parsed.prescribedBy } : {}),
+        ...(parsed.prescriptionRef !== undefined ? { prescriptionRef: parsed.prescriptionRef } : {}),
+        ...(parsed.startDate !== undefined ? { startDate: nextStartDate } : {}),
+        ...(parsed.endDate !== undefined ? { endDate: nextEndDate } : {}),
+        ...(parsed.notes !== undefined ? { notes: parsed.notes } : {}),
+        ...(parsed.scheduleHorizonDays !== undefined
+          ? { scheduleHorizonDays: parsed.scheduleHorizonDays }
+          : {}),
+        ...(parsed.inventoryItemId !== undefined ? { inventoryItemId: nextInventoryItemId } : {}),
+        ...(parsed.inventoryQuantityPerDose !== undefined
+          ? { inventoryQuantityPerDose: parsed.inventoryQuantityPerDose }
+          : {}),
+        ...(parsed.isActive !== undefined ? { isActive: parsed.isActive } : {}),
+        ...(isDiscontinuing ? { discontinuedAt: now } : {}),
+        ...(isReactivating ? { discontinuedAt: null } : {}),
+        version: nextVersion,
+      };
+
       const med = await tx.medication.update({
         where: { id: existing.id },
-        data: {
-          ...parsed,
-          ...(parsed.scheduledTimes
-            ? { scheduledTimes: JSON.stringify(parsed.scheduledTimes) }
-            : {}),
-        },
+        data: updatePayload,
       });
 
-      if (parsed.isActive === false) {
-        await tx.medicationSchedule.updateMany({
-          where: { medicationId: med.id, status: 'PENDING' },
-          data: { isActive: false },
-        });
-      }
+      const reconciliation = await reconcileMedicationSchedule(tx, med, {
+        careTimezone: existing.family?.careTimezone,
+        now,
+        cancelReason: isDiscontinuing
+          ? parsed.auditReason || 'Medication discontinued by caregiver'
+          : parsed.auditReason || 'Prescription timing or schedule updated',
+      });
+
+      await recordMedicationAudit(tx, {
+        medicationId: med.id,
+        actorUserId: req.user.id,
+        version: nextVersion,
+        actionType,
+        previousMed: existing,
+        newMed: med,
+        reason:
+          parsed.auditReason ||
+          (isDiscontinuing
+            ? 'Medication discontinued; future pending doses cancelled.'
+            : isReactivating
+            ? 'Medication reactivated; upcoming doses generated.'
+            : 'Prescription details or timings updated; pending schedules reconciled.'),
+      });
+
+      const verb = isDiscontinuing
+        ? 'Discontinued'
+        : isReactivating
+        ? 'Reactivated'
+        : 'Updated';
 
       await logActivity(
         {
           userId: req.user.id,
           familyId: existing.familyId,
           patientId: existing.patientId,
-          actionType: parsed.isActive === false ? 'MEDICATION_DISCONTINUED' : 'MEDICATION_UPDATED',
+          actionType: `MEDICATION_${actionType}`,
           entityType: 'Medication',
           entityId: med.id,
-          summary: `${parsed.isActive === false ? 'Discontinued' : 'Updated'} ${med.name} (${med.dosage}) for ${existing.patient.fullName}.`,
+          summary: `${verb} ${med.name} (${med.dosage}) for ${existing.patient.fullName} (v${nextVersion}; ${reconciliation.cancelledCount} cancelled, ${reconciliation.createdCount + reconciliation.reactivatedCount} scheduled).`,
         },
         tx
       );
 
-      return med;
+      await notifyFamilyCareTeam(
+        {
+          familyId: existing.familyId,
+          patientId: existing.patientId,
+          excludeUserId: req.user.id,
+          type: 'MEDICATION_DUE',
+          title: `Prescription ${verb}: ${med.name}`,
+          message: `${req.user.name} ${verb.toLowerCase()} ${med.name} (${med.dosage}) for ${existing.patient.fullName}.`,
+          relatedEntityType: 'Medication',
+          relatedEntityId: med.id,
+          domain: 'medications',
+          action: actionType.toLowerCase(),
+        },
+        tx
+      );
+
+      return { med, reconciliation };
     });
 
-    res.json({ success: true, data: { medication: formatMedication(updated) } });
+    res.json({
+      success: true,
+      data: {
+        medication: formatMedication(result.med),
+        reconciliation: result.reconciliation,
+      },
+    });
   })
 );
 
@@ -374,12 +623,11 @@ router.get(
     const where = {
       patientId: { in: patientIds },
       ...(proofStatus ? { proofStatus: String(proofStatus) } : {}),
-      ...(administrationStatus ? { administrationStatus: String(administrationStatus) } : {}),
       ...(dateFrom || dateTo
         ? {
             recordedAt: {
-              ...(dateFrom ? { gte: new Date(`${dateFrom}T00:00:00`) } : {}),
-              ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59`) } : {}),
+              ...(dateFrom ? { gte: new Date(`${dateFrom}T00:00:00.000Z`) } : {}),
+              ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
             },
           }
         : {}),
@@ -387,48 +635,36 @@ router.get(
 
     const records = await prisma.medicationRecord.findMany({
       where,
-      include: {
-        family: { select: { id: true, familyName: true } },
-        patient: { select: { id: true, fullName: true } },
-        medication: { select: { id: true, name: true, dosage: true, form: true, timingInstruction: true } },
-        nurse: { select: { id: true, name: true, email: true } },
-        schedule: { select: { id: true, scheduledDate: true, scheduledTime: true, label: true } },
-        attachments: {
-          select: {
-            id: true,
-            fileName: true,
-            originalName: true,
-            mimeType: true,
-            fileSize: true,
-            createdAt: true,
-          },
-        },
-        audits: {
-          include: {
-            actor: { select: { id: true, name: true, role: true } },
-          },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
+      include: recordSummaryInclude,
       orderBy: { recordedAt: 'desc' },
     });
 
-    res.json({ success: true, data: { records } });
+    const serialized = records.map(serializeRecord).filter((r) => {
+      if (!administrationStatus) return true;
+      return r.administrationStatus === administrationStatus || r.effectiveStatus === administrationStatus;
+    });
+
+    res.json({ success: true, data: { records: serialized } });
   })
 );
 
 const recordMedicationSchema = z.object({
-  scheduleId: z.string().optional().or(z.literal('')),
+  scheduleId: z.string().trim().optional().or(z.literal('')),
+  clientRequestId: z.string().trim().max(120).optional().or(z.literal('')),
   medicationId: z.string().min(1, 'Medication is required'),
   patientId: z.string().min(1, 'Patient is required'),
   familyId: z.string().optional().or(z.literal('')),
-  scheduledAt: z.string().optional(),
-  administrationStatus: z.enum(['GIVEN', 'NOT_GIVEN']),
+  administrationStatus: z.enum(['GIVEN', 'NOT_GIVEN'], {
+    errorMap: () => ({ message: 'Please explicitly select Given or Not Given.' }),
+  }),
   reasonIfNotGiven: z.string().trim().max(400).optional().or(z.literal('')),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
+  cameraExceptionReason: z.string().trim().max(300).optional().or(z.literal('')),
+  isManualException: z.union([z.boolean(), z.literal('true'), z.literal('false')]).optional(),
+  manualExceptionReason: z.string().trim().max(400).optional().or(z.literal('')),
 });
 
-// POST /api/medication-records — Nurse records Given or Not Given (with optional supporting photo)
+// POST /api/medication-records — Nurse records Given or Not Given with strict eligibility & idempotency
 router.post(
   '/medication-records',
   requireAuth,
@@ -437,21 +673,39 @@ router.post(
   asyncHandler(async (req, res) => {
     try {
       const parsed = recordMedicationSchema.parse(req.body);
+      const clientRequestId = parsed.clientRequestId || null;
+
+      // 1. Idempotent replay check before doing any writes
+      if (clientRequestId) {
+        const existingByKey = await prisma.medicationRecord.findUnique({
+          where: { clientRequestId },
+          include: recordSummaryInclude,
+        });
+        if (existingByKey) {
+          await assertCanAccessPatient(req.user, existingByKey.patientId);
+          return res.status(200).json({
+            success: true,
+            idempotentReplay: true,
+            data: { record: serializeRecord(existingByKey) },
+          });
+        }
+      }
 
       if (
         parsed.administrationStatus === 'NOT_GIVEN' &&
-        (!parsed.reasonIfNotGiven || parsed.reasonIfNotGiven.trim().length < 2)
+        (!parsed.reasonIfNotGiven || parsed.reasonIfNotGiven.trim().length < 3)
       ) {
-        throw new ValidationError('A reason is required when marking a medication as Not Given.');
+        throw new ValidationError('A meaningful reason (at least 3 characters) is required when marking a dose Not Given.');
       }
 
       if (req.file && req.file.size === 0) {
-        throw new ValidationError('Uploaded photo file is empty.');
+        throw new ValidationError('Captured photograph file is empty.');
       }
 
       const patient = await assertCanAccessPatient(req.user, parsed.patientId);
       const medication = await prisma.medication.findUnique({
         where: { id: parsed.medicationId },
+        include: { family: { select: { careTimezone: true } } },
       });
       if (!medication || medication.patientId !== patient.id) {
         throw new NotFoundError('Medication does not match the selected patient.');
@@ -459,132 +713,254 @@ router.post(
 
       await assertCanAccessFamily(req.user, medication.familyId);
 
+      if (!medication.isActive) {
+        throw new ConflictError(
+          'This medication has been discontinued and cannot be recorded.'
+        );
+      }
+
+      const manualException = parsed.isManualException === true || parsed.isManualException === 'true';
+      if (!parsed.scheduleId && !manualException) {
+        throw new ValidationError(
+          'Please select an eligible scheduled dose slot. Unscheduled manual recording is disabled for standard workflow.'
+        );
+      }
+      if (!parsed.scheduleId && manualException && (!parsed.manualExceptionReason || parsed.manualExceptionReason.trim().length < 10)) {
+        throw new ValidationError(
+          'An audited manual exception requires at least 10 characters explaining the authorization.'
+        );
+      }
+
+      const now = new Date();
       let schedule = null;
       if (parsed.scheduleId) {
         schedule = await prisma.medicationSchedule.findUnique({
           where: { id: parsed.scheduleId },
-          include: { records: true },
+          include: { record: true, medication: { select: { isActive: true } } },
         });
         if (!schedule || schedule.medicationId !== medication.id) {
           throw new NotFoundError('Medication schedule slot not found.');
         }
-        if (schedule.records && schedule.records.length > 0) {
+        if (schedule.status === 'CANCELLED' || !schedule.isActive) {
+          throw new ConflictError(
+            'This scheduled dose was cancelled or superseded by a prescription edit.'
+          );
+        }
+        if (schedule.record || schedule.status === 'GIVEN' || schedule.status === 'NOT_GIVEN') {
           throw new ConflictError(
             'This scheduled dose has already been recorded. Submit an audit correction if an amendment is needed.'
           );
         }
+
+        const evalState = evaluateScheduleState(
+          schedule,
+          now,
+          env.earlyRecordingWindowMinutes
+        );
+        if (evalState.isUpcoming) {
+          throw new AppError(
+            evalState.reasonUnavailable,
+            400,
+            'DOSE_NOT_YET_ELIGIBLE'
+          );
+        }
       }
 
+      const tz = resolveValidTimeZone(
+        schedule?.careTimezone || medication.family?.careTimezone || env.careTimezone
+      );
       const scheduledAt = schedule
-        ? combineDateAndTime(schedule.scheduledDate, schedule.scheduledTime)
-        : parsed.scheduledAt
-        ? new Date(parsed.scheduledAt)
-        : new Date();
+        ? evaluateScheduleState(schedule, now, env.earlyRecordingWindowMinutes).scheduledAtUtc
+        : now;
 
+      const cameraExceptionReason = !req.file && parsed.cameraExceptionReason
+        ? parsed.cameraExceptionReason.trim()
+        : null;
       const proofStatus = req.file ? 'PHOTO_CAPTURED' : 'REPORTED_NO_PHOTO';
 
-      const createdRecord = await prisma.$transaction(async (tx) => {
-        const record = await tx.medicationRecord.create({
-          data: {
-            scheduleId: schedule ? schedule.id : null,
-            medicationId: medication.id,
-            patientId: patient.id,
-            familyId: medication.familyId,
-            nurseUserId: req.user.id,
-            scheduledAt,
-            administrationStatus: parsed.administrationStatus,
-            reasonIfNotGiven:
-              parsed.administrationStatus === 'NOT_GIVEN' ? parsed.reasonIfNotGiven.trim() : null,
-            notes: parsed.notes || null,
-            proofStatus,
-          },
-        });
+      let createdRecord;
+      try {
+        createdRecord = await prisma.$transaction(async (tx) => {
+          // Atomic status guard prevents concurrent nurses racing on the same PENDING/MISSED schedule
+          if (schedule) {
+            const locked = await tx.medicationSchedule.updateMany({
+              where: {
+                id: schedule.id,
+                isActive: true,
+                status: { in: ['PENDING', 'MISSED'] },
+              },
+              data: { status: parsed.administrationStatus },
+            });
+            if (locked.count === 0) {
+              throw new ConflictError(
+                'This scheduled dose was just updated or recorded by another caregiver.'
+              );
+            }
+          }
 
-        if (schedule) {
-          await tx.medicationSchedule.update({
-            where: { id: schedule.id },
-            data: { status: parsed.administrationStatus },
-          });
-        }
-
-        if (req.file) {
-          await tx.recordAttachment.create({
+          const record = await tx.medicationRecord.create({
             data: {
-              medicationRecordId: record.id,
-              fileName: req.file.filename,
-              originalName: req.file.originalname,
-              mimeType: req.file.mimetype,
-              fileSize: req.file.size,
-              storagePath: req.file.path,
-              uploadedByUserId: req.user.id,
+              scheduleId: schedule ? schedule.id : null,
+              clientRequestId,
+              medicationId: medication.id,
+              patientId: patient.id,
+              familyId: medication.familyId,
+              nurseUserId: req.user.id,
+              scheduledAt,
+              careTimezone: tz,
+              administrationStatus: parsed.administrationStatus,
+              reasonIfNotGiven:
+                parsed.administrationStatus === 'NOT_GIVEN' ? parsed.reasonIfNotGiven.trim() : null,
+              notes: parsed.notes || null,
+              effectiveStatus: parsed.administrationStatus,
+              effectiveReason:
+                parsed.administrationStatus === 'NOT_GIVEN' ? parsed.reasonIfNotGiven.trim() : null,
+              effectiveNotes: parsed.notes || null,
+              cameraExceptionReason,
+              proofStatus,
             },
           });
+
+          if (schedule) {
+            await resolveReminderStateForSchedule(
+              tx,
+              schedule.id,
+              `RECORDED_${parsed.administrationStatus}`,
+              now
+            );
+          }
+
+          if (req.file) {
+            const fileBytes = fs.existsSync(req.file.path)
+              ? fs.readFileSync(req.file.path)
+              : null;
+            await tx.recordAttachment.create({
+              data: {
+                medicationRecordId: record.id,
+                fileName: req.file.filename,
+                originalName: req.file.originalname,
+                mimeType: req.file.mimetype,
+                fileSize: req.file.size,
+                storagePath: req.file.path,
+                fileData: fileBytes,
+                uploadedByUserId: req.user.id,
+              },
+            });
+          }
+
+          // Explicit linked inventory deduction on GIVEN only
+          if (parsed.administrationStatus === 'GIVEN') {
+            await deductInventoryForRecord(tx, {
+              medication,
+              record,
+              actorUserId: req.user.id,
+              patientId: patient.id,
+            });
+          }
+
+          const auditReasonParts = ['Initial medication administration record submitted.'];
+          if (manualException && parsed.manualExceptionReason) {
+            auditReasonParts.push(`Manual Exception Justification: ${parsed.manualExceptionReason.trim()}`);
+          }
+          if (cameraExceptionReason) {
+            auditReasonParts.push(`Camera Exception: ${cameraExceptionReason}`);
+          }
+
+          await tx.recordAudit.create({
+            data: {
+              medicationRecordId: record.id,
+              actorUserId: req.user.id,
+              actionType: 'CREATED',
+              correctedStatus: parsed.administrationStatus,
+              correctedReason:
+                parsed.administrationStatus === 'NOT_GIVEN' ? parsed.reasonIfNotGiven.trim() : null,
+              correctedNotes: parsed.notes || null,
+              reason: auditReasonParts.join(' | '),
+            },
+          });
+
+          await logActivity(
+            {
+              userId: req.user.id,
+              familyId: medication.familyId,
+              patientId: patient.id,
+              actionType:
+                parsed.administrationStatus === 'GIVEN'
+                  ? 'MEDICATION_GIVEN'
+                  : 'MEDICATION_NOT_GIVEN',
+              entityType: 'MedicationRecord',
+              entityId: record.id,
+              summary: `${req.user.name} recorded ${medication.name} (${medication.dosage}) as ${
+                parsed.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'
+              } for ${patient.fullName}.`,
+            },
+            tx
+          );
+
+          await notifyFamilyCareTeam(
+            {
+              familyId: medication.familyId,
+              patientId: patient.id,
+              excludeUserId: req.user.id,
+              type:
+                parsed.administrationStatus === 'NOT_GIVEN'
+                  ? 'MEDICATION_EXCEPTION'
+                  : 'MEDICATION_RECORDED',
+              title:
+                parsed.administrationStatus === 'GIVEN'
+                  ? 'Medication Dose Recorded'
+                  : 'Medication Not Given — Exception Logged',
+              message:
+                parsed.administrationStatus === 'GIVEN'
+                  ? `${req.user.name} recorded ${medication.name} (${medication.dosage}) as Given for ${patient.fullName}.`
+                  : `${req.user.name} marked ${medication.name} (${medication.dosage}) Not Given for ${patient.fullName}. Reason: ${parsed.reasonIfNotGiven.trim()}`,
+              relatedEntityType: 'MedicationRecord',
+              relatedEntityId: record.id,
+              domain: 'medications',
+              action: 'recorded',
+            },
+            tx
+          );
+
+          return tx.medicationRecord.findUnique({
+            where: { id: record.id },
+            include: recordSummaryInclude,
+          });
+        });
+      } catch (txErr) {
+        if (txErr?.code === 'P2002') {
+          if (clientRequestId) {
+            const replay = await prisma.medicationRecord.findUnique({
+              where: { clientRequestId },
+              include: recordSummaryInclude,
+            });
+            if (replay) {
+              if (req.file?.path) deleteUploadedFileSafe(req.file.path);
+              return res.status(200).json({
+                success: true,
+                idempotentReplay: true,
+                data: { record: serializeRecord(replay) },
+              });
+            }
+          }
+          throw new ConflictError(
+            'This scheduled dose has already been recorded concurrently by another request.'
+          );
         }
+        throw txErr;
+      }
 
-        await tx.recordAudit.create({
-          data: {
-            medicationRecordId: record.id,
-            actorUserId: req.user.id,
-            actionType: 'CREATED',
-            correctedStatus: parsed.administrationStatus,
-            correctedReason:
-              parsed.administrationStatus === 'NOT_GIVEN' ? parsed.reasonIfNotGiven.trim() : null,
-            correctedNotes: parsed.notes || null,
-            reason: 'Initial medication administration record submitted.',
-          },
-        });
-
-        await logActivity(
-          {
-            userId: req.user.id,
-            familyId: medication.familyId,
-            patientId: patient.id,
-            actionType:
-              parsed.administrationStatus === 'GIVEN'
-                ? 'MEDICATION_GIVEN'
-                : 'MEDICATION_NOT_GIVEN',
-            entityType: 'MedicationRecord',
-            entityId: record.id,
-            summary: `${req.user.name} recorded ${medication.name} (${medication.dosage}) as ${
-              parsed.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'
-            } for ${patient.fullName}.`,
-          },
-          tx
-        );
-
-        await notifyFamilyCareTeam(
-          {
-            familyId: medication.familyId,
-            patientId: patient.id,
-            excludeUserId: req.user.id,
-            type: 'MEDICATION_RECORDED',
-            title:
-              parsed.administrationStatus === 'GIVEN'
-                ? 'Medication Dose Recorded'
-                : 'Medication Dose Not Given',
-            message: `${req.user.name} recorded ${medication.name} (${medication.dosage}) as ${
-              parsed.administrationStatus === 'GIVEN' ? 'Given' : 'Not Given'
-            } for ${patient.fullName}.`,
-            relatedEntityType: 'MedicationRecord',
-            relatedEntityId: record.id,
-          },
-          tx
-        );
-
-        return tx.medicationRecord.findUnique({
-          where: { id: record.id },
-          include: {
-            family: { select: { id: true, familyName: true } },
-            patient: { select: { id: true, fullName: true } },
-            medication: { select: { id: true, name: true, dosage: true } },
-            nurse: { select: { id: true, name: true } },
-            attachments: true,
-            audits: { include: { actor: { select: { id: true, name: true, role: true } } } },
-          },
-        });
+      // Ensure actor's dashboard & schedule views sync via SSE
+      await emitCareSyncForFamily({
+        familyId: medication.familyId,
+        patientId: patient.id,
+        actorUserId: req.user.id,
+        domain: 'medications',
+        action: 'recorded',
+        entityId: createdRecord.id,
       });
 
-      res.status(201).json({ success: true, data: { record: createdRecord } });
+      res.status(201).json({ success: true, data: { record: serializeRecord(createdRecord) } });
     } catch (err) {
       if (req.file?.path) {
         deleteUploadedFileSafe(req.file.path);
@@ -601,28 +977,18 @@ router.get(
   asyncHandler(async (req, res) => {
     const record = await prisma.medicationRecord.findUnique({
       where: { id: req.params.id },
-      include: {
-        family: { select: { id: true, familyName: true } },
-        patient: { select: { id: true, fullName: true } },
-        medication: { select: { id: true, name: true, dosage: true, form: true } },
-        nurse: { select: { id: true, name: true } },
-        attachments: true,
-        audits: {
-          include: { actor: { select: { id: true, name: true, role: true } } },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
+      include: recordSummaryInclude,
     });
     if (!record) {
       throw new NotFoundError('Medication record not found.');
     }
 
     await assertCanAccessPatient(req.user, record.patientId);
-    res.json({ success: true, data: { record } });
+    res.json({ success: true, data: { record: serializeRecord(record) } });
   })
 );
 
-// POST /api/medication-records/:id/corrections — Append immutable audit correction event
+// POST /api/medication-records/:id/corrections — Immutable audit correction updating authoritative effective status & reconciling schedule/inventory/reminders
 router.post(
   '/medication-records/:id/corrections',
   requireAuth,
@@ -630,7 +996,11 @@ router.post(
   asyncHandler(async (req, res) => {
     const record = await prisma.medicationRecord.findUnique({
       where: { id: req.params.id },
-      include: { medication: true, patient: true },
+      include: {
+        medication: true,
+        patient: true,
+        audits: { orderBy: { createdAt: 'asc' } },
+      },
     });
     if (!record) {
       throw new NotFoundError('Medication record not found.');
@@ -646,6 +1016,12 @@ router.post(
       proofStatus: z.enum(['PHOTO_CAPTURED', 'REPORTED_NO_PHOTO', 'NEEDS_REVIEW']).optional(),
     });
     const parsed = schema.parse(req.body);
+
+    const previousEffective = getEffectiveRecordOutcome(record);
+    const nextEffective =
+      parsed.actionType === 'CORRECTION' && parsed.correctedStatus
+        ? parsed.correctedStatus
+        : previousEffective;
 
     const updated = await prisma.$transaction(async (tx) => {
       const audit = await tx.recordAudit.create({
@@ -667,13 +1043,42 @@ router.post(
         parsed.proofStatus ||
         (parsed.actionType === 'CORRECTION' ? 'NEEDS_REVIEW' : record.proofStatus);
 
+      // Preserve original administrationStatus, reasonIfNotGiven, notes, recordedAt, nurseUserId untouched!
       await tx.medicationRecord.update({
         where: { id: record.id },
         data: {
-          // NOTE: Original administrationStatus, recordedAt, nurseUserId, reasonIfNotGiven are NEVER overwritten!
+          effectiveStatus: nextEffective,
+          ...(parsed.correctedReason !== undefined
+            ? { effectiveReason: parsed.correctedReason }
+            : {}),
+          ...(parsed.correctedNotes !== undefined
+            ? { effectiveNotes: parsed.correctedNotes }
+            : {}),
           proofStatus: nextProofStatus,
         },
       });
+
+      if (record.scheduleId && nextEffective) {
+        await tx.medicationSchedule.update({
+          where: { id: record.scheduleId },
+          data: { status: nextEffective },
+        });
+        await resolveReminderStateForSchedule(
+          tx,
+          record.scheduleId,
+          `AUDIT_${nextEffective}`
+        );
+      }
+
+      if (parsed.actionType === 'CORRECTION' && previousEffective !== nextEffective) {
+        await reconcileInventoryForCorrection(tx, {
+          medication: record.medication,
+          record,
+          previousEffectiveStatus: previousEffective,
+          nextEffectiveStatus: nextEffective,
+          actorUserId: req.user.id,
+        });
+      }
 
       await logActivity(
         {
@@ -683,7 +1088,7 @@ router.post(
           actionType: 'MEDICATION_RECORD_AUDIT',
           entityType: 'MedicationRecord',
           entityId: record.id,
-          summary: `${req.user.name} logged an audit ${parsed.actionType.toLowerCase()} on ${record.medication.name} for ${record.patient.fullName}.`,
+          summary: `${req.user.name} logged an audit ${parsed.actionType.toLowerCase()} on ${record.medication.name} for ${record.patient.fullName} (effective: ${nextEffective}).`,
         },
         tx
       );
@@ -698,6 +1103,8 @@ router.post(
           message: `${req.user.name} added an audit note (${parsed.actionType}) on ${record.medication.name} for ${record.patient.fullName}.`,
           relatedEntityType: 'MedicationRecord',
           relatedEntityId: record.id,
+          domain: 'medications',
+          action: 'corrected',
         },
         tx
       );
@@ -705,11 +1112,17 @@ router.post(
       return audit;
     });
 
-    res.status(201).json({ success: true, data: { audit: updated } });
+    res.status(201).json({
+      success: true,
+      data: {
+        audit: updated,
+        effectiveStatus: nextEffective,
+      },
+    });
   })
 );
 
-// GET /api/attachments/:id — Protected image retrieval (never publicly exposed!)
+// GET /api/attachments/:id — Protected image retrieval
 router.get(
   '/attachments/:id',
   requireAuth,
@@ -730,13 +1143,18 @@ router.get(
     await assertCanAccessPatient(req.user, attachment.medicationRecord.patientId);
 
     const filePath = path.resolve(attachment.storagePath);
-    if (!fs.existsSync(filePath)) {
-      throw new NotFoundError('Attachment file missing on server storage.');
-    }
-
     res.setHeader('Content-Type', attachment.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.sendFile(filePath);
+
+    if (fs.existsSync(filePath)) {
+      return res.sendFile(filePath);
+    }
+
+    if (attachment.fileData) {
+      return res.send(Buffer.from(attachment.fileData));
+    }
+
+    throw new NotFoundError('Attachment file missing on server storage.');
   })
 );
 

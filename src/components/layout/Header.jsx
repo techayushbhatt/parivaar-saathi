@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../../hooks/useApp.js';
+import api from '../../services/apiClient.js';
 import { Heart, LogOut, Bell, Menu } from 'lucide-react';
 import Badge from '../ui/Badge.jsx';
 
@@ -11,8 +12,30 @@ const ROLE_DISPLAY = {
 };
 
 export const Header = ({ onToggleSidebar }) => {
-  const { currentUser, logout, unreadCount } = useApp();
+  const { currentUser, logout, unreadCount, activeFamilyId, setActiveFamilyId } = useApp();
   const navigate = useNavigate();
+  const [nurseFamilies, setNurseFamilies] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    if (currentUser?.role !== 'NURSE') {
+      setNurseFamilies([]);
+      return undefined;
+    }
+    api
+      .get('/nurse/assignments', { skipAuthRedirect: true })
+      .then((res) => {
+        if (!active) return;
+        const activeAssignments = (res.data?.assignments || []).filter(
+          (a) => a.status === 'ACTIVE'
+        );
+        setNurseFamilies(activeAssignments.map((a) => a.family));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.role]);
 
   const roleMeta = ROLE_DISPLAY[currentUser?.role] || {
     label: currentUser?.role || 'USER',
@@ -53,8 +76,24 @@ export const Header = ({ onToggleSidebar }) => {
           </Link>
         </div>
 
-        {/* Right: Role Badge, Notifications, User & Logout */}
+        {/* Right: Nurse Context Switcher, Role Badge, Notifications, User & Logout */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {currentUser?.role === 'NURSE' && nurseFamilies.length > 0 && (
+            <select
+              aria-label="Active family context"
+              value={activeFamilyId}
+              onChange={(e) => setActiveFamilyId(e.target.value)}
+              className="hidden md:block text-xs rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-slate-700 focus:border-blue-600 focus:outline-none"
+            >
+              <option value="">All Assigned Families</option>
+              {nurseFamilies.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.familyName}
+                </option>
+              ))}
+            </select>
+          )}
+
           <Badge variant={roleMeta.variant} size="sm">
             {roleMeta.label}
           </Badge>

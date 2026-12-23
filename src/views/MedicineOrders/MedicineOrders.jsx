@@ -10,17 +10,20 @@ import Select from '../../components/ui/Select.jsx';
 import Modal from '../../components/ui/Modal.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 export const MedicineOrders = () => {
-  const { addToast } = useApp();
+  const { addToast, syncVersion, careTimezone } = useApp();
   const [items, setItems] = useState([]);
   const [patients, setPatients] = useState([]);
+  const [medications, setMedications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [stockFilter, setStockFilter] = useState('ALL');
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [form, setForm] = useState({
     patientId: '',
+    medicationId: '',
     medicineName: '',
     dosage: '',
     currentStock: '',
@@ -37,23 +40,28 @@ export const MedicineOrders = () => {
 
   const loadData = useCallback(async () => {
     try {
-      const [invRes, patRes] = await Promise.all([api.get('/inventory'), api.get('/patients')]);
+      const [invRes, patRes, medRes] = await Promise.all([
+        api.get('/inventory'),
+        api.get('/patients'),
+        api.get('/medications'),
+      ]);
       setItems(invRes.data?.items || []);
       const pats = patRes.data?.patients || [];
       setPatients(pats);
-      if (pats[0] && !form.patientId) {
-        setForm((prev) => ({ ...prev, patientId: pats[0].id }));
+      setMedications(medRes.data?.medications || []);
+      if (pats[0]) {
+        setForm((prev) => (prev.patientId ? prev : { ...prev, patientId: pats[0].id }));
       }
     } catch (err) {
       addToast(err.message || 'Failed to load medicine inventory', 'error');
     } finally {
       setLoading(false);
     }
-  }, [addToast, form.patientId]);
+  }, [addToast]);
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncVersion]);
 
   const filtered = useMemo(() => {
     if (stockFilter === 'ALL') return items;
@@ -66,12 +74,13 @@ export const MedicineOrders = () => {
       await api.post('/inventory', {
         ...form,
         patientId: form.patientId || null,
+        medicationId: form.medicationId || null,
         currentStock: Number(form.currentStock),
         lowStockThreshold: Number(form.lowStockThreshold),
       });
       addToast('Medicine added to inventory.', 'success');
       setShowAddModal(false);
-      setForm((prev) => ({ ...prev, medicineName: '', dosage: '', notes: '' }));
+      setForm((prev) => ({ ...prev, medicationId: '', medicineName: '', dosage: '', notes: '' }));
       await loadData();
     } catch (err) {
       addToast(err.message || 'Could not add inventory item', 'error');
@@ -174,6 +183,23 @@ export const MedicineOrders = () => {
                 {item.pharmacyName && <div><strong>Pharmacy Option:</strong> {item.pharmacyName}</div>}
                 {item.notes && <div className="text-slate-600">{item.notes}</div>}
 
+                {item.transactions?.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1">
+                    <div className="font-semibold text-slate-700">Recent Stock Movements</div>
+                    {item.transactions.slice(0, 3).map((tx) => (
+                      <div key={tx.id} className="flex items-center justify-between text-[11px] text-slate-600">
+                        <span className="truncate pr-2">
+                          [{tx.type}] {tx.reason || 'Stock change'}
+                        </span>
+                        <span className="font-semibold whitespace-nowrap">
+                          {tx.quantityDelta > 0 ? `+${tx.quantityDelta}` : tx.quantityDelta} ({tx.newStock}) ·{' '}
+                          {formatCareDateTime(tx.createdAt, careTimezone)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="pt-3 border-t border-slate-100 flex flex-wrap justify-between items-center gap-2">
                   <Button
                     size="sm"
@@ -214,6 +240,30 @@ export const MedicineOrders = () => {
             options={[
               { value: '', label: 'Shared Family Stock' },
               ...patients.map((p) => ({ value: p.id, label: p.fullName })),
+            ]}
+          />
+          <Select
+            label="Link to Prescribed Medicine (Optional — Auto-Deducts on Given)"
+            value={form.medicationId}
+            onChange={(e) => {
+              const medId = e.target.value;
+              const found = medications.find((m) => m.id === medId);
+              setForm((prev) => ({
+                ...prev,
+                medicationId: medId,
+                medicineName: found ? found.name : prev.medicineName,
+                dosage: found ? found.dosage : prev.dosage,
+                patientId: found ? found.patientId : prev.patientId,
+              }));
+            }}
+            options={[
+              { value: '', label: 'Not linked / Manual entry' },
+              ...medications
+                .filter((m) => m.isActive)
+                .map((m) => ({
+                  value: m.id,
+                  label: `${m.name} (${m.dosage}) — ${m.patient?.fullName}`,
+                })),
             ]}
           />
           <div className="grid grid-cols-2 gap-3">

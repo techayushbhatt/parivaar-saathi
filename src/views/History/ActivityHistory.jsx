@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../hooks/useApp.js';
 import api from '../../services/apiClient.js';
 import { History } from 'lucide-react';
@@ -7,46 +7,45 @@ import Badge from '../../components/ui/Badge.jsx';
 import Select from '../../components/ui/Select.jsx';
 import LoadingSpinner from '../../components/common/LoadingSpinner.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
+import { formatCareDateTime } from '../../utils/dates.js';
 
 export const ActivityHistory = ({ embedded = false }) => {
-  const { addToast } = useApp();
+  const { currentUser, activeFamilyId, addToast, syncVersion, careTimezone } = useApp();
   const [logs, setLogs] = useState([]);
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [entityFilter, setEntityFilter] = useState('');
   const [patientFilter, setPatientFilter] = useState('');
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const [logRes, patRes] = await Promise.all([
-          api.get('/activity-logs'),
-          api.get('/patients'),
-        ]);
-        if (active) {
-          setLogs(logRes.data?.logs || []);
-          setPatients(patRes.data?.patients || []);
-        }
-      } catch (err) {
-        if (active) addToast(err.message || 'Failed to load Activity History', 'error');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    load();
-    return () => {
-      active = false;
-    };
+  const load = useCallback(async () => {
+    try {
+      const [logRes, patRes] = await Promise.all([
+        api.get('/activity-logs'),
+        api.get('/patients'),
+      ]);
+      setLogs(logRes.data?.logs || []);
+      setPatients(patRes.data?.patients || []);
+    } catch (err) {
+      addToast(err.message || 'Failed to load Activity History', 'error');
+    } finally {
+      setLoading(false);
+    }
   }, [addToast]);
+
+  useEffect(() => {
+    load();
+  }, [load, syncVersion]);
 
   const filtered = useMemo(() => {
     return logs.filter((l) => {
+      if (currentUser?.role === 'NURSE' && activeFamilyId && l.familyId !== activeFamilyId) {
+        return false;
+      }
       if (entityFilter && l.entityType !== entityFilter) return false;
       if (patientFilter && l.patientId !== patientFilter) return false;
       return true;
     });
-  }, [logs, entityFilter, patientFilter]);
+  }, [logs, entityFilter, patientFilter, currentUser?.role, activeFamilyId]);
 
   if (loading) return <LoadingSpinner label="Loading Activity History..." />;
 
@@ -56,7 +55,7 @@ export const ActivityHistory = ({ embedded = false }) => {
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Activity History</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Broader caregiving activity timeline including care tasks, appointments, assignments, and medication events.
+            Broader caregiving activity timeline including care tasks, appointments, assignments, and medication events ({careTimezone}).
           </p>
         </div>
       )}
@@ -107,7 +106,7 @@ export const ActivityHistory = ({ embedded = false }) => {
                 <div className="text-right space-y-1">
                   <Badge variant="neutral">{log.entityType}</Badge>
                   <div className="text-[11px] text-slate-400">
-                    {new Date(log.createdAt).toLocaleString()}
+                    {formatCareDateTime(log.createdAt, careTimezone)}
                   </div>
                 </div>
               </CardContent>

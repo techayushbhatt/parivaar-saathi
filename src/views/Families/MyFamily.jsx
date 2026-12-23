@@ -16,8 +16,8 @@ const INITIAL_FORM = {
   fullName: '',
   relationship: '',
   dateOfBirth: '',
-  gender: 'Male',
-  bloodGroup: 'O+',
+  gender: '',
+  bloodGroup: '',
   contactNumber: '',
   medicalConditions: '',
   allergies: '',
@@ -27,7 +27,7 @@ const INITIAL_FORM = {
 };
 
 export const MyFamily = () => {
-  const { addToast } = useApp();
+  const { addToast, syncVersion } = useApp();
   const [patients, setPatients] = useState([]);
   const [family, setFamily] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -56,7 +56,7 @@ export const MyFamily = () => {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncVersion]);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return patients;
@@ -71,6 +71,10 @@ export const MyFamily = () => {
 
   const handleAddPatient = async (e) => {
     e.preventDefault();
+    if (!form.gender || !form.bloodGroup) {
+      addToast('Please explicitly select patient gender and blood group (or Unknown).', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
       await api.post('/patients', {
@@ -258,23 +262,31 @@ export const MyFamily = () => {
             <Select
               label="Gender"
               name="gender"
+              required
               value={form.gender}
               onChange={(e) => setForm({ ...form, gender: e.target.value })}
               options={[
+                { value: '', label: 'Select Gender...' },
                 { value: 'Male', label: 'Male' },
                 { value: 'Female', label: 'Female' },
                 { value: 'Other', label: 'Other' },
+                { value: 'Unknown / Prefer not to say', label: 'Unknown / Prefer not to say' },
               ]}
             />
             <Select
               label="Blood Group"
               name="bloodGroup"
+              required
               value={form.bloodGroup}
               onChange={(e) => setForm({ ...form, bloodGroup: e.target.value })}
-              options={['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => ({
-                value: bg,
-                label: bg,
-              }))}
+              options={[
+                { value: '', label: 'Select Blood Group...' },
+                ...['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => ({
+                  value: bg,
+                  label: bg,
+                })),
+                { value: 'Unknown / Not Recorded', label: 'Unknown / Not Recorded' },
+              ]}
             />
             <Input
               label="Contact Number"

@@ -8,16 +8,19 @@
 
 ## Live Architecture & Key Highlights
 
-- **Split-Screen SaaS Landing & Authentication:** Responsive product introduction alongside a 3-tab authentication card (**Sign In**, **Family Register**, **Accept Invite**).
+- **Split-Screen SaaS Landing & Real Email OTP Authentication:** Responsive product introduction alongside a 3-tab authentication card (**Sign In** with Forgot-Password OTP reset, **Family Register** with deliverable email + SMTP 6-digit OTP verification, and **Accept Invite**).
 - **Strict Role-Based Access Control (RBAC):** Server-side authorization across `FAMILY_MEMBER`, `NURSE`, and `PATIENT` roles with cross-family and cross-patient isolation.
-- **Medication Scheduling & Live Camera Documentation:**
-  - Family members maintain prescribed medicines (`Medication`) and auto-generated dose slots (`MedicationSchedule`).
-  - Nurses record `GIVEN` or `NOT_GIVEN` outcomes (mandatory reason required for `NOT_GIVEN`) with optional notes and live webcam capture (`navigator.mediaDevices.getUserMedia()`) or image upload fallback (`JPEG`/`PNG`/`WebP`, max `5 MB`).
-  - Supporting photos are stored privately in `server/uploads/` and served exclusively via authenticated, resource-authorized `GET /api/attachments/:id`.
-- **Immutable Audit Trail & Separated Histories:**
-  - **Proof History** preserves original medication administration records (`administrationStatus`, `nurseUserId`, `recordedAt`, `reasonIfNotGiven`) permanently; corrections append separate timestamped `RecordAudit` events (`NEEDS_REVIEW` / `STATUS_REVIEW`).
-  - **Activity History** tracks broader caregiving events (patient updates, nurse assignments, care tasks, appointments, complaints, inventory) separately from Proof History.
-- **Appearance & Accessibility Preferences:** Instant and database-persisted **Light / Dark Mode**, text size options (`16px`, `17px`, `19px`), and **High Contrast Borders**.
+- **Rolling Medication Scheduling, Timezone Consistency & Eligibility Gating:**
+  - Family members maintain prescribed medicines (`Medication` with versioning via `MedicationAudit`), `startDate`/`endDate`, explicit optional inventory linkage (`inventoryItemId`), and rolling schedules across a configurable horizon (default `14` days) maintained by a persistent background worker.
+  - Authoritative UTC instants (`scheduledAtUtc`) computed in explicit `CARE_TIMEZONE` (`Asia/Kolkata` default) prevent UTC/IST time shifts across servers and browsers.
+  - Future doses remain disabled/greyed out until the configurable early recording window (`EARLY_RECORDING_WINDOW_MINUTES=10` default) and enforce one authoritative `MedicationRecord` per `MedicationSchedule` at the database level plus `clientRequestId` idempotency.
+- **Camera-Only Supporting Documentation:**
+  - Nurses record explicit `GIVEN` or `NOT_GIVEN` outcomes (no default selection; meaningful reason required for `NOT_GIVEN`; final confirmation dialog) using live browser camera capture (`navigator.mediaDevices.getUserMedia()`) with an explicit audited unavailability exception workflow — gallery/file uploads are disabled for clinical documentation integrity.
+  - Supporting photos are stored privately (`server/uploads/` locally + PostgreSQL `RecordAttachment.fileData` byte persistence) and served exclusively via authenticated, resource-authorized `GET /api/attachments/:id`.
+- **Real-Time SSE Sync, Persistent Reminders & Authoritative Reporting:**
+  - Authenticated Server-Sent Events (`GET /api/events` with `Last-Event-ID` recovery + polling fallback) synchronize dashboards, medication queues, unread notification badges, and lists across connected sessions.
+  - Background reminder worker persists `MedicationReminderState` to emit due notifications and repeating 5-minute overdue/escalated alerts across restarts without duplicates, stopping automatically upon resolution or discontinuation.
+  - Reporting (`GET /api/reports`) computes period-filtered (`7d`, `30d`, `90d`, `all`) database-level adherence (`N/A` when denominator is `0`) using authoritative `effectiveStatus` after audit corrections and reconciles stock via `InventoryTransaction`.
 
 ---
 
@@ -36,10 +39,10 @@
 ## User Roles & Modules
 
 ### 1. Nurse (`NURSE`)
-- **Dashboard:** Assigned family count, patient count, due/overdue doses, upcoming care tasks, appointments, recent records, and alerts.
+- **Dashboard:** Assigned family count, patient count, due/overdue doses (including unresolved prior-day overdue doses), upcoming care tasks, appointments, recent records, and alerts.
 - **My Families:** View actively assigned families and assignment history; switch active family context without logging out.
-- **Care Schedule:** List and Calendar views with filters (family, patient, date, status); create tasks and update progress (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `SKIPPED`).
-- **Medications & Recording:** Read-only prescription view + 9-step Medication Recording modal (`Given` / `Not Given`, mandatory reason, notes, live `CameraCapture` or file upload).
+- **Care Schedule:** List, Agenda, and interactive Month Calendar Grid views with filters (family, patient, date, status); create tasks and update progress (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `SKIPPED`).
+- **Medications & Recording:** Read-only prescription view + live eligibility-gated Medication Recording modal (`Given` / `Not Given` explicit selection, mandatory reason, final confirmation dialog, live `CameraCapture` only or audited camera exception).
 - **Appointments, Proof History, Activity History, Messages, Notifications, Settings.**
 
 ### 2. Family Member (`FAMILY_MEMBER`)
@@ -60,8 +63,9 @@
 ```text
 PARIVAAR SAATHI/
 ├── prisma/
-│   ├── migrations/
-│   │   └── 20261212091123_init/migration.sql
+│   │   ├── migrations/
+│   │   │   ├── 20261212091123_init/migration.sql
+│   │   │   └── 20261223143412_add_vitals_co_caregivers_and_attachment_bytes/migration.sql
 │   ├── schema.prisma                  # SQLite schema (local development)
 │   ├── schema.postgres.prisma         # PostgreSQL schema (Render + Neon production)
 │   ├── seed.js                        # Synthetic academic demo data script
@@ -83,10 +87,12 @@ PARIVAAR SAATHI/
 │   │   ├── appointmentRoutes.js       # Appointments CRUD & status updates
 │   │   ├── complaintReminderRoutes.js # Complaints & care reminders
 │   │   ├── notificationActivityRoutes.js # Notifications, activity logs & dashboard
-│   │   └── communicationInventoryRoutes.js # Conversations, messages, reports & inventory
+│   │   ├── communicationInventoryRoutes.js # Conversations, messages, reports & inventory
+│   │   └── vitalRoutes.js             # Patient vitals tracking (BP, sugar, pulse, SpO2, temp)
 │   ├── services/
 │   │   ├── activityService.js         # ActivityLog & care-team Notification helpers
-│   │   └── authorizationService.js    # Resource-level RBAC enforcement helpers
+│   │   ├── authorizationService.js    # Resource-level RBAC enforcement helpers
+│   │   └── scheduleService.js         # Rolling medication schedule & missed-dose sync
 │   ├── uploads/                       # Protected local file storage (gitignored)
 │   ├── utils/
 │   │   ├── crypto.js                  # bcryptjs, opaque tokens, SHA-256 hashing
@@ -103,6 +109,7 @@ PARIVAAR SAATHI/
 │   ├── hooks/useApp.js                # Context hook
 │   ├── routes/AppRoutes.jsx           # ProtectedRoute & RoleRoute guards
 │   ├── services/apiClient.js          # Fetch wrapper with credentials & 401 handling
+│   ├── utils/i18n.js                  # English (en-IN) & Hindi (hi-IN) UI translations
 │   ├── views/
 │   │   ├── Appointments/Appointments.jsx
 │   │   ├── CareSchedule/CareSchedule.jsx
@@ -121,7 +128,7 @@ PARIVAAR SAATHI/
 │   ├── App.jsx
 │   ├── index.css                      # Tailwind base + Light/Dark/High-Contrast themes
 │   └── main.jsx
-├── tests/api.test.js                  # Vitest + Supertest API & RBAC tests (14 cases)
+├── tests/api.test.js                  # Vitest + Supertest API & RBAC tests (16 cases)
 ├── e2e/parivaar-saathi.spec.js        # Playwright end-to-end browser suite (5 workflows)
 ├── .env.example                       # Template environment variables
 ├── package.json                       # Scripts & dependencies
@@ -134,14 +141,15 @@ PARIVAAR SAATHI/
 
 ---
 
-## Database Schema (20 Relational Models)
+## Database Schema (26 Relational Models)
 
 Defined in [prisma/schema.prisma](file:///c:/Users/techa/OneDrive/Desktop/PARIVAAR%20SAATHI/prisma/schema.prisma) and mirrored for PostgreSQL in [prisma/schema.postgres.prisma](file:///c:/Users/techa/OneDrive/Desktop/PARIVAAR%20SAATHI/prisma/schema.postgres.prisma):
 
-- **Auth & Onboarding:** `User`, `Session`, `Invitation`
-- **Profiles & Relationships:** `NurseProfile`, `FamilyProfile`, `PatientProfile`, `FamilyPatient`, `NurseAssignment`
-- **Medication & Auditing:** `Medication`, `MedicationSchedule`, `MedicationRecord`, `RecordAttachment`, `RecordAudit`
-- **Care Coordination & Communication:** `CareTask`, `Appointment`, `Complaint`, `Reminder`, `Notification`, `ActivityLog`, `Conversation`, `ConversationParticipant`, `Message`, `MedicineInventory`
+- **Auth & Onboarding:** `User`, `Session`, `EmailOtp`, `Invitation`
+- **Profiles & Relationships:** `NurseProfile`, `FamilyProfile`, `FamilyMembership`, `PatientProfile`, `FamilyPatient`, `NurseAssignment`
+- **Medication, Scheduling, Reminders & Auditing:** `Medication`, `MedicationAudit`, `MedicationSchedule`, `MedicationReminderState`, `MedicationRecord`, `RecordAttachment`, `RecordAudit`
+- **Care Coordination & Communication:** `CareTask`, `Appointment`, `PatientVital`, `Complaint`, `Reminder`, `Notification`, `ActivityLog`, `Conversation`, `ConversationParticipant`, `Message`
+- **Inventory & Ledger:** `MedicineInventory`, `InventoryTransaction`
 
 ---
 
@@ -151,12 +159,12 @@ Full interactive documentation is available at `http://localhost:4000/api/docs` 
 
 | Area | Endpoints |
 | :--- | :--- |
-| **Auth & Profile** | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/invitations`, `GET /api/auth/invitations/:code`, `POST /api/auth/accept-invite`, `GET/PATCH /api/users/me`, `POST /api/users/me/password` |
+| **Auth & Profile** | `POST /api/auth/send-otp`, `POST /api/auth/verify-otp`, `POST /api/auth/forgot-password/reset`, `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/invitations`, `GET /api/auth/invitations/:code`, `POST /api/auth/accept-invite`, `GET/PATCH /api/users/me`, `POST /api/users/me/password`, `POST /api/users/me/deactivate` |
 | **Families & Nurses** | `GET/POST /api/families`, `GET/PATCH /api/families/:id`, `GET /api/nurses`, `POST /api/families/:id/nurse-assignments`, `PATCH /api/families/:id/nurse-assignments/:assignmentId`, `GET /api/nurse/assignments` |
 | **Patients** | `GET/POST /api/patients`, `GET/PATCH /api/patients/:id` |
 | **Medications & Proof** | `GET /api/medications`, `GET/POST /api/patients/:id/medications`, `PATCH /api/medications/:id`, `GET/POST /api/medication-records`, `GET /api/medication-records/:id`, `POST /api/medication-records/:id/corrections`, `GET /api/attachments/:id` |
 | **Care & Visits** | `GET/POST /api/care-tasks`, `PATCH /api/care-tasks/:id`, `GET/POST /api/appointments`, `GET/PATCH /api/appointments/:id` |
-| **Alerts & History** | `GET/POST /api/complaints`, `PATCH /api/complaints/:id`, `GET/POST /api/reminders`, `PATCH /api/reminders/:id`, `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`, `GET /api/activity-logs`, `GET /api/dashboard` |
+| **Alerts, SSE & History** | `GET /api/events` (SSE), `POST /api/reminders/:scheduleId/acknowledge`, `GET/POST /api/complaints`, `PATCH /api/complaints/:id`, `GET/POST /api/reminders`, `PATCH /api/reminders/:id`, `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`, `GET /api/activity-logs`, `GET /api/dashboard` |
 | **Messaging, Reports & Stock** | `GET/POST /api/conversations`, `GET/POST /api/messages`, `GET /api/reports`, `GET/POST /api/inventory`, `PATCH /api/inventory/:id`, `GET /api/health` |
 
 ---
@@ -211,19 +219,21 @@ Full interactive documentation is available at `http://localhost:4000/api/docs` 
 
 ---
 
-## Testing & Verification
+## Testing & Verification (Isolated Test Database)
 
-1. **Backend API & RBAC Integration Suite (Vitest + Supertest):**
+All automated tests run strictly against an **isolated `prisma/test.db` database** (and isolated Playwright ports `3010`/`4010`) so running tests never modifies or wipes your local `prisma/dev.db` or production database.
+
+1. **Backend API & Integration Suite (Vitest + Supertest):**
    ```powershell
    npm test
    ```
-   Verifies authentication, session invalidation, onboarding restrictions, cross-family/patient isolation, prescription vs. administration RBAC, mandatory `NOT_GIVEN` reasons, photo upload validation, protected attachments, immutable `RecordAudit` corrections, and messaging permissions.
+   Verifies authentication, email OTP registration & password reset, session invalidation, RBAC, rolling schedules, medication editing/discontinuation/reactivation, timezone DST/midnight conversion, early-window gating & exact time boundaries, concurrent/idempotent nurse submissions, mandatory `NOT_GIVEN` reasons, camera exceptions, immutable `RecordAudit` reconciliation, persistent 5-minute overdue reminders (fake clock), zero-dose `N/A` adherence, 25+ record aggregation, appointment completion guards, inventory deduction/reversal, and messaging permissions.
 
 2. **End-to-End Browser Suite (Playwright):**
    ```powershell
    npm run test:e2e
    ```
-   Covers landing/auth responsiveness, Family Member onboarding & prescription flows, Nurse live `CameraCapture` + `Not Given` + Proof/Activity History, Patient read-only guards, Settings Light/Dark mode persistence, and camera permission-denied error handling.
+   Covers multi-session SSE real-time synchronization across separate user browser contexts, landing/auth OTP responsiveness, Family Member onboarding & prescription flows, Nurse live camera-only capture + `Not Given` + confirmation dialog + Proof/Activity History, Patient read-only guards, Care Schedule Agenda & Calendar Grid views, Light/Dark mode persistence, and camera permission-denied exception handling.
    *(To run in Microsoft Edge: `$env:PW_CHANNEL='msedge'; npx playwright test`.)*
 
 3. **Production Frontend Build:**
@@ -233,23 +243,35 @@ Full interactive documentation is available at `http://localhost:4000/api/docs` 
 
 ---
 
-## Single-Service Cloud Deployment (Render + Neon PostgreSQL)
+## Single-Service Cloud Deployment (Render + Neon PostgreSQL) & Persistence Notes
 
-This project is pre-configured via [render.yaml](file:///c:/Users/techa/OneDrive/Desktop/PARIVAAR%20SAATHI/render.yaml) to deploy **both the built React frontend (`dist/`) and the Express API on a single Render Free Web Service**, eliminating cross-origin cookie issues while keeping local SQLite development intact.
+This project is pre-configured via [render.yaml](file:///c:/Users/techa/OneDrive/Desktop/PARIVAAR%20SAATHI/render.yaml) to deploy **both the built React frontend (`dist/`) and the Express API on a single Render Web Service**.
 
-1. Push your code to GitHub.
-2. Create a free PostgreSQL database on **https://neon.tech** and copy its `DATABASE_URL`.
-3. On **https://render.com**, choose **New + → Blueprint** and connect your repository:
-   - **Build Command:** `npm install --include=dev && npm run build:render`
-   - **Start Command:** `npm start`
-   - **Health Check Path:** `/api/health`
-   - **Environment Variables:** `NODE_ENV=production`, `DATABASE_URL=<neon-postgresql-url>`, `SESSION_SECRET=<auto-generated>`, `SESSION_COOKIE_NAME=parivaar_sid`, `SESSION_TTL_HOURS=72`
+### Required Environment Variables
+See [.env.example](file:///c:/Users/techa/OneDrive/Desktop/PARIVAAR%20SAATHI/.env.example): `PORT`, `NODE_ENV`, `CLIENT_ORIGIN`, `DATABASE_URL`, `SESSION_SECRET`, `SESSION_COOKIE_NAME`, `SESSION_TTL_HOURS`, `UPLOAD_DIR`, `MAX_UPLOAD_BYTES`, `CARE_TIMEZONE`, `EARLY_RECORDING_WINDOW_MINUTES`, `DEFAULT_SCHEDULE_HORIZON_DAYS`, `REMINDER_INTERVAL_MINUTES`, `REMINDER_ESCALATION_THRESHOLD`, `REMINDER_MAX_ALERTS`, `BACKGROUND_WORKER_INTERVAL_MS`, `ENABLE_BACKGROUND_WORKERS`, `EMAIL_VERIFY_MX`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`.
+
+### Deployment Persistence, Limitations & Cloud Migration Plan
+- **Database Persistence:** Never use SQLite in production on Render (local container disks reset on redeploy). Always bind `DATABASE_URL` to a managed **Neon PostgreSQL** database and apply schema changes via `prisma/schema.postgres.prisma`.
+- **Uploaded Photograph Persistence:** Render's local filesystem (`server/uploads/`) is ephemeral across restarts/redeploys. As an academic mitigation, `RecordAttachment.fileData` stores image bytes inside PostgreSQL so attachments remain downloadable after container restarts; for production scale, migrate storage to **private S3 / GCS / Cloudflare R2 buckets** with pre-signed short-lived URLs rather than bloating DB tables.
+- **Background Workers & Free-Tier Sleep:** Render Free Web Services spin down after 15 minutes of inactivity, pausing in-process intervals (`backgroundWorker.js`). Upon wake/restart, the worker executes an immediate catch-up cycle; for guaranteed sub-minute unattended reminders, move `backgroundWorker.js` to an always-on **Render Background Worker** or scheduled external cron trigger.
+- **Web Push Limitation:** Real-time alerts work across open connected browser tabs via authenticated SSE (`/api/events`). Closed-browser Web Push is not yet enabled (requires generating VAPID keys, subscribing via a Service Worker, and handling push subscription revocation).
+- **Backup & Rollback:** Back up PostgreSQL before schema changes (`pg_dump` / Neon point-in-time branch). To roll back a local migration, revert the git commit and restore the prior DB snapshot (`prisma/dev.db` backup or Neon branch restore); in SQLite development, `npx prisma migrate reset` is strictly for disposable scratch DBs.
 
 ---
 
-## Current Limitations & Future Scope
+## Phase 7 — Future Architectural Enhancement Plan
 
-- **Storage:** Local/Render disk uploads (`server/uploads/`) are ephemeral on Render Free Tier; production deployments should integrate private cloud object storage (e.g., S3 or GCS).
-- **Notifications & Messaging:** Notifications are in-app only (no SMS/email gateway), and messaging uses persistent message-and-reply threads rather than WebSocket real-time chat.
-- **Medicine Orders:** Manual inventory tracking and external pharmacy links only (no integrated checkout, payments, or delivery tracking).
-- **Clinical Compliance:** Intended strictly as an academic prototype; requires formal security, privacy, and medical compliance audits before real patient use.
+The following multi-tenant clinical extensions are intentionally scoped as planned future architecture rather than incomplete UI stubs:
+
+1. **Patient-Specific Nurse Assignment (`NursePatientAssignment`):** Introduce a normalized many-to-many join model (`nurseId`, `patientId`, `familyId`, `shiftType`, `startDate`, `endDate`, `coverageType`, `status`) replacing family-wide nurse access where finer per-patient privacy and temporary relief coverage are needed across medications, tasks, appointments, attachments, and messages.
+2. **Scoped Multi-Family Managers:** Extend `FamilyMembership` with granular permission flags (`canManagePrescriptions`, `canInviteCaregivers`, `canResolveComplaints`, `canManageInventory`).
+3. **Caregiver Shift Handover:** Add a `ShiftHandover` model capturing outgoing nurse summary notes, unresolved overdue items, escalation contacts, and incoming nurse sign-off timestamps.
+4. **Unified Searchable Care Timeline:** Expose a unified indexed view (`MedicationRecord`, `MedicationAudit`, `CareTask`, `Appointment`, `RecordAudit`, `Complaint`, `Message`) with full-text filtering and cursor pagination.
+5. **Authorized Date-Filtered Clinical PDF/CSV Exports:** Server-side streamed CSV/PDF generation scoped by `patientId`, date range, and RBAC audit logging.
+
+---
+
+## Current Limitations
+
+- **Clinical Compliance:** Intended strictly as an academic prototype using synthetic data; requires formal regulatory/security audits (HIPAA/DISHA, MFA, key rotation, private encrypted object storage) before real patient use.
+- **Medicine Orders:** Manual inventory tracking with immutable `InventoryTransaction` ledger and external pharmacy links only (no in-app purchasing, payments, or courier tracking).

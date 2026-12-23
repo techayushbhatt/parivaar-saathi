@@ -8,17 +8,19 @@ datasource db {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  name         String
-  email        String   @unique
-  passwordHash String
-  role         String   // NURSE | FAMILY_MEMBER | PATIENT
-  phone        String?
-  avatarUrl    String?
-  preferences  String   @default("{}")
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id              String    @id @default(cuid())
+  name            String
+  email           String    @unique
+  emailVerified   Boolean   @default(false)
+  emailVerifiedAt DateTime?
+  passwordHash    String
+  role            String    // NURSE | FAMILY_MEMBER | PATIENT
+  phone           String?
+  avatarUrl       String?
+  preferences     String    @default("{}")
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   sessions              Session[]
   nurseProfile          NurseProfile?
@@ -41,6 +43,11 @@ model User {
   conversationsCreated  Conversation[]
   conversationMembers   ConversationParticipant[]
   messagesSent          Message[]
+  familyMemberships     FamilyMembership[]
+  vitalsRecorded        PatientVital[]            @relation("VitalRecorder")
+  medicationAudits      MedicationAudit[]
+  inventoryTransactions InventoryTransaction[]
+  acknowledgedReminders MedicationReminderState[] @relation("ReminderAcknowledger")
 
   @@index([role])
 }
@@ -55,6 +62,20 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([expiresAt])
+}
+
+model EmailOtp {
+  id         String    @id @default(cuid())
+  email      String
+  purpose    String    // REGISTER | RESET_PASSWORD
+  otpHash    String
+  attempts   Int       @default(0)
+  verifiedAt DateTime?
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+
+  @@index([email, purpose, createdAt])
   @@index([expiresAt])
 }
 
@@ -78,17 +99,19 @@ model Invitation {
 }
 
 model NurseProfile {
-  id              String   @id @default(cuid())
-  userId          String   @unique
-  licenseNumber   String?
-  qualification   String?
-  specialization  String?
-  shiftPreference String?
-  yearsExperience Int?
-  bio             String?
-  isAvailable     Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                      String    @id @default(cuid())
+  userId                  String    @unique
+  licenseNumber           String?
+  qualification           String?
+  qualificationStatus     String    @default("DECLARED") // DECLARED | VERIFIED
+  qualificationVerifiedAt DateTime?
+  specialization          String?
+  shiftPreference         String?
+  yearsExperience         Int?
+  bio                     String?
+  isAvailable             Boolean   @default(true)
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
 
   user        User              @relation(fields: [userId], references: [id])
   assignments NurseAssignment[]
@@ -101,23 +124,42 @@ model FamilyProfile {
   familyCode     String   @unique
   address        String?
   city           String?
+  careTimezone   String   @default("Asia/Kolkata")
   emergencyNotes String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  user              User                @relation(fields: [userId], references: [id])
-  familyPatients    FamilyPatient[]
-  nurseAssignments  NurseAssignment[]
-  medications       Medication[]
-  schedules         MedicationSchedule[]
-  medicationRecords MedicationRecord[]
-  careTasks         CareTask[]
-  appointments      Appointment[]
-  complaints        Complaint[]
-  reminders         Reminder[]
-  activityLogs      ActivityLog[]
-  conversations     Conversation[]
-  inventoryItems    MedicineInventory[]
+  user                  User                   @relation(fields: [userId], references: [id])
+  familyPatients        FamilyPatient[]
+  nurseAssignments      NurseAssignment[]
+  medications           Medication[]
+  schedules             MedicationSchedule[]
+  medicationRecords     MedicationRecord[]
+  careTasks             CareTask[]
+  appointments          Appointment[]
+  complaints            Complaint[]
+  reminders             Reminder[]
+  activityLogs          ActivityLog[]
+  conversations         Conversation[]
+  inventoryItems        MedicineInventory[]
+  inventoryTransactions InventoryTransaction[]
+  memberships           FamilyMembership[]
+  vitals                PatientVital[]
+}
+
+model FamilyMembership {
+  id            String   @id @default(cuid())
+  familyId      String
+  userId        String
+  relationLabel String?
+  isActive      Boolean  @default(true)
+  joinedAt      DateTime @default(now())
+
+  family FamilyProfile @relation(fields: [familyId], references: [id])
+  user   User          @relation(fields: [userId], references: [id])
+
+  @@unique([familyId, userId])
+  @@index([userId, isActive])
 }
 
 model PatientProfile {
@@ -153,6 +195,7 @@ model PatientProfile {
   activityLogs      ActivityLog[]
   conversations     Conversation[]
   inventoryItems    MedicineInventory[]
+  vitals            PatientVital[]
 }
 
 model FamilyPatient {
@@ -191,81 +234,138 @@ model NurseAssignment {
 }
 
 model Medication {
-  id                String   @id @default(cuid())
-  patientId         String
-  familyId          String
-  name              String
-  dosage            String
-  form              String   @default("Tablet")
-  frequency         String
-  scheduledTimes    String   @default("[]") // JSON array of HH:mm
-  timingInstruction String?
-  prescribedBy      String?
-  prescriptionRef   String?
-  startDate         String?
-  endDate           String?
-  notes             String?
-  isActive          Boolean  @default(true)
-  createdByUserId   String
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                       String    @id @default(cuid())
+  patientId                String
+  familyId                 String
+  name                     String
+  dosage                   String
+  form                     String    @default("Tablet")
+  frequency                String
+  scheduledTimes           String    @default("[]") // JSON array of HH:mm
+  timingInstruction        String?
+  prescribedBy             String?
+  prescriptionRef          String?
+  startDate                String?
+  endDate                  String?
+  notes                    String?
+  version                  Int       @default(1)
+  scheduleHorizonDays      Int       @default(14)
+  inventoryItemId          String?
+  inventoryQuantityPerDose Int       @default(1)
+  isActive                 Boolean   @default(true)
+  discontinuedAt           DateTime?
+  createdByUserId          String
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
-  patient        PatientProfile       @relation(fields: [patientId], references: [id])
-  family         FamilyProfile        @relation(fields: [familyId], references: [id])
-  createdBy      User                 @relation("MedCreatedBy", fields: [createdByUserId], references: [id])
-  schedules      MedicationSchedule[]
-  records        MedicationRecord[]
-  inventoryItems MedicineInventory[]
+  patient         PatientProfile       @relation(fields: [patientId], references: [id])
+  family          FamilyProfile        @relation(fields: [familyId], references: [id])
+  createdBy       User                 @relation("MedCreatedBy", fields: [createdByUserId], references: [id])
+  linkedInventory MedicineInventory?   @relation("MedicationLinkedInventory", fields: [inventoryItemId], references: [id])
+  schedules       MedicationSchedule[]
+  records         MedicationRecord[]
+  inventoryItems  MedicineInventory[]
+  audits          MedicationAudit[]
 
   @@index([patientId, isActive])
   @@index([familyId])
 }
 
-model MedicationSchedule {
-  id            String   @id @default(cuid())
-  medicationId  String
-  patientId     String
-  familyId      String
-  scheduledDate String   // YYYY-MM-DD
-  scheduledTime String   // HH:mm
-  label         String?
-  status        String   @default("PENDING") // PENDING | GIVEN | NOT_GIVEN | MISSED
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+model MedicationAudit {
+  id               String   @id @default(cuid())
+  medicationId     String
+  actorUserId      String
+  version          Int
+  actionType       String   // CREATED | UPDATED | DISCONTINUED | REACTIVATED
+  previousSnapshot String?
+  newSnapshot      String?
+  reason           String?
+  createdAt        DateTime @default(now())
 
-  medication Medication         @relation(fields: [medicationId], references: [id])
-  patient    PatientProfile     @relation(fields: [patientId], references: [id])
-  family     FamilyProfile      @relation(fields: [familyId], references: [id])
-  records    MedicationRecord[]
+  medication Medication @relation(fields: [medicationId], references: [id])
+  actor      User       @relation(fields: [actorUserId], references: [id])
+
+  @@index([medicationId, createdAt])
+}
+
+model MedicationSchedule {
+  id             String    @id @default(cuid())
+  medicationId   String
+  patientId      String
+  familyId       String
+  scheduledDate  String    // YYYY-MM-DD in careTimezone
+  scheduledTime  String    // HH:mm in careTimezone
+  scheduledAtUtc DateTime? // Authoritative UTC instant
+  careTimezone   String    @default("Asia/Kolkata")
+  label          String?
+  status         String    @default("PENDING") // PENDING | GIVEN | NOT_GIVEN | MISSED | CANCELLED
+  isActive       Boolean   @default(true)
+  cancelledAt    DateTime?
+  cancelReason   String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  medication    Medication               @relation(fields: [medicationId], references: [id])
+  patient       PatientProfile           @relation(fields: [patientId], references: [id])
+  family        FamilyProfile            @relation(fields: [familyId], references: [id])
+  record        MedicationRecord?
+  reminderState MedicationReminderState?
 
   @@unique([medicationId, scheduledDate, scheduledTime])
   @@index([patientId, scheduledDate])
   @@index([familyId, scheduledDate])
+  @@index([status, isActive, scheduledAtUtc])
+}
+
+model MedicationReminderState {
+  id                    String    @id @default(cuid())
+  scheduleId            String    @unique
+  dueNotifiedAt         DateTime?
+  lastOverdueNotifiedAt DateTime?
+  overdueAlertCount     Int       @default(0)
+  escalatedAt           DateTime?
+  acknowledgedAt        DateTime?
+  acknowledgedByUserId  String?
+  resolvedAt            DateTime?
+  resolutionReason      String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  schedule       MedicationSchedule @relation(fields: [scheduleId], references: [id])
+  acknowledgedBy User?              @relation("ReminderAcknowledger", fields: [acknowledgedByUserId], references: [id])
+
+  @@index([resolvedAt, lastOverdueNotifiedAt])
 }
 
 model MedicationRecord {
-  id                   String   @id @default(cuid())
-  scheduleId           String?
-  medicationId         String
-  patientId            String
-  familyId             String
-  nurseUserId          String
-  scheduledAt          DateTime
-  recordedAt           DateTime @default(now())
-  administrationStatus String   // GIVEN | NOT_GIVEN
-  reasonIfNotGiven     String?
-  notes                String?
-  proofStatus          String   // PHOTO_CAPTURED | REPORTED_NO_PHOTO | NEEDS_REVIEW
-  createdAt            DateTime @default(now())
+  id                    String   @id @default(cuid())
+  scheduleId            String?  @unique
+  clientRequestId       String?  @unique
+  medicationId          String
+  patientId             String
+  familyId              String
+  nurseUserId           String
+  scheduledAt           DateTime
+  careTimezone          String   @default("Asia/Kolkata")
+  recordedAt            DateTime @default(now())
+  administrationStatus  String   // GIVEN | NOT_GIVEN
+  reasonIfNotGiven      String?
+  notes                 String?
+  effectiveStatus       String?  // Authoritative status after audit corrections (does not overwrite administrationStatus)
+  effectiveReason       String?
+  effectiveNotes        String?
+  cameraExceptionReason String?
+  proofStatus           String   // PHOTO_CAPTURED | REPORTED_NO_PHOTO | NEEDS_REVIEW
+  createdAt             DateTime @default(now())
 
-  schedule    MedicationSchedule? @relation(fields: [scheduleId], references: [id])
-  medication  Medication          @relation(fields: [medicationId], references: [id])
-  patient     PatientProfile      @relation(fields: [patientId], references: [id])
-  family      FamilyProfile       @relation(fields: [familyId], references: [id])
-  nurse       User                @relation("NurseRecords", fields: [nurseUserId], references: [id])
-  attachments RecordAttachment[]
-  audits      RecordAudit[]
+  schedule              MedicationSchedule?    @relation(fields: [scheduleId], references: [id])
+  medication            Medication             @relation(fields: [medicationId], references: [id])
+  patient               PatientProfile         @relation(fields: [patientId], references: [id])
+  family                FamilyProfile          @relation(fields: [familyId], references: [id])
+  nurse                 User                   @relation("NurseRecords", fields: [nurseUserId], references: [id])
+  attachments           RecordAttachment[]
+  audits                RecordAudit[]
+  inventoryTransactions InventoryTransaction[]
 
   @@index([familyId, recordedAt])
   @@index([patientId, recordedAt])
@@ -280,6 +380,7 @@ model RecordAttachment {
   mimeType           String
   fileSize           Int
   storagePath        String
+  fileData           Bytes?
   uploadedByUserId   String
   createdAt          DateTime @default(now())
 
@@ -304,6 +405,29 @@ model RecordAudit {
   actor            User             @relation(fields: [actorUserId], references: [id])
 
   @@index([medicationRecordId, createdAt])
+}
+
+model PatientVital {
+  id               String   @id @default(cuid())
+  patientId        String
+  familyId         String
+  recordedByUserId String
+  systolicBp       Int?
+  diastolicBp      Int?
+  bloodSugar       Int?
+  pulseRate        Int?
+  temperatureF     Float?
+  spo2             Int?
+  notes            String?
+  recordedAt       DateTime @default(now())
+  createdAt        DateTime @default(now())
+
+  patient    PatientProfile @relation(fields: [patientId], references: [id])
+  family     FamilyProfile  @relation(fields: [familyId], references: [id])
+  recordedBy User           @relation("VitalRecorder", fields: [recordedByUserId], references: [id])
+
+  @@index([patientId, recordedAt])
+  @@index([familyId, recordedAt])
 }
 
 model CareTask {
@@ -501,10 +625,35 @@ model MedicineInventory {
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
-  family     FamilyProfile   @relation(fields: [familyId], references: [id])
-  patient    PatientProfile? @relation(fields: [patientId], references: [id])
-  medication Medication?     @relation(fields: [medicationId], references: [id])
+  family            FamilyProfile          @relation(fields: [familyId], references: [id])
+  patient           PatientProfile?        @relation(fields: [patientId], references: [id])
+  medication        Medication?            @relation(fields: [medicationId], references: [id])
+  linkedMedications Medication[]           @relation("MedicationLinkedInventory")
+  transactions      InventoryTransaction[]
 
   @@index([familyId])
   @@index([patientId])
+}
+
+model InventoryTransaction {
+  id                 String   @id @default(cuid())
+  inventoryId        String
+  familyId           String
+  medicationRecordId String?
+  actorUserId        String?
+  type               String   // INITIAL | RESTOCK | DEDUCTION | REVERSAL | ADJUSTMENT
+  quantityDelta      Int
+  previousStock      Int
+  newStock           Int
+  reason             String?
+  createdAt          DateTime @default(now())
+
+  inventory        MedicineInventory @relation(fields: [inventoryId], references: [id])
+  family           FamilyProfile     @relation(fields: [familyId], references: [id])
+  medicationRecord MedicationRecord? @relation(fields: [medicationRecordId], references: [id])
+  actor            User?             @relation(fields: [actorUserId], references: [id])
+
+  @@index([inventoryId, createdAt])
+  @@index([familyId, createdAt])
+  @@index([medicationRecordId])
 }
