@@ -228,6 +228,13 @@ export async function sendOtpEmail({ to, otp, purpose, recipientName }) {
 
   // 1. Prefer HTTPS Email API (works on Render Free Tier where outbound SMTP ports 465/587 are blocked)
   if (env.brevoApiKey) {
+    if (env.brevoApiKey.startsWith('xsmtpsib-')) {
+      throw new AppError(
+        'BREVO_API_KEY contains a Brevo SMTP password (xsmtpsib-...) instead of an API Key. Open Brevo → SMTP & API → API Keys tab, generate a key starting with xkeysib-..., and save it in BREVO_API_KEY.',
+        503,
+        'EMAIL_INVALID_KEY_TYPE'
+      );
+    }
     const fromMatch = (env.smtp.from || '').match(/<([^>]+)>/);
     const senderEmail =
       env.senderEmail ||

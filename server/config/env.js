@@ -5,6 +5,13 @@ dotenv.config();
 
 const isTest = process.env.NODE_ENV === 'test';
 
+function cleanEnvString(val) {
+  return String(val || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isTest,
@@ -29,19 +36,19 @@ export const env = {
       ? process.env.ENABLE_BACKGROUND_WORKERS === 'true'
       : !isTest,
   emailVerifyMx: isTest ? false : process.env.EMAIL_VERIFY_MX !== 'false',
-  brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
-  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
-  senderEmail: (process.env.SENDER_EMAIL || '').trim(),
+  brevoApiKey: cleanEnvString(process.env.BREVO_API_KEY),
+  resendApiKey: cleanEnvString(process.env.RESEND_API_KEY),
+  senderEmail: cleanEnvString(process.env.SENDER_EMAIL),
   smtp: {
-    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    host: cleanEnvString(process.env.SMTP_HOST) || 'smtp.gmail.com',
     port: Number(process.env.SMTP_PORT || 587),
     secure: process.env.SMTP_SECURE === 'true',
-    user: (process.env.SMTP_USER || '').trim(),
-    pass: (process.env.SMTP_PASS || '').trim(),
+    user: cleanEnvString(process.env.SMTP_USER),
+    pass: cleanEnvString(process.env.SMTP_PASS),
     from:
-      (process.env.SMTP_FROM || '').trim() ||
-      ((process.env.SMTP_USER || '').trim()
-        ? `Parivaar Saathi <${process.env.SMTP_USER.trim()}>`
+      cleanEnvString(process.env.SMTP_FROM) ||
+      (cleanEnvString(process.env.SMTP_USER)
+        ? `Parivaar Saathi <${cleanEnvString(process.env.SMTP_USER)}>`
         : ''),
   },
 };
